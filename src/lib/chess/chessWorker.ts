@@ -18,10 +18,21 @@ import {
   findMateInOne,
   lookupTrapBookMove,
 } from "./guards";
+import {
+  type PrimeHersheyBook,
+  type PrimeHersheySessions,
+  selectPrimeHersheyMove,
+} from "./primeHershey";
 
 export type WorkerRequest =
   | { type: "preload"; botId?: ChessBotId }
-  | { type: "move"; requestId: number; fen: string; botId?: ChessBotId };
+  | {
+      type: "move";
+      requestId: number;
+      fen: string;
+      botId?: ChessBotId;
+      moveHistory?: string[];
+    };
 
 export type WorkerResponse =
   | { type: "status"; status: "loading" | "ready" | "thinking" }
@@ -35,7 +46,99 @@ export type WorkerResponse =
   | { type: "error"; requestId?: number; message: string };
 
 const sessionPromises = new Map<ChessBotId, Promise<ort.InferenceSession>>();
+let primeHersheySessionsPromise: Promise<PrimeHersheySessions> | null = null;
 let wasmConfigured = false;
+
+function ensureWasmConfigured(origin: string): void {
+  if (!wasmConfigured) {
+    wasmConfigured = true;
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.wasmPaths = {
+      wasm: resolveAssetUrl(CHESS_BOT_CONFIG.wasmUrl, origin),
+    };
+  }
+}
+
+async function fetchJsonWithFallback<T>(urls: string[]): Promise<T | null> {
+  for (const url of urls) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      return (await res.json()) as T;
+    } catch {
+      // Try next fallback URL
+    }
+  }
+  return null;
+}
+
+async function getPrimeHersheySessions(): Promise<PrimeHersheySessions> {
+  if (primeHersheySessionsPromise) {
+    return primeHersheySessionsPromise;
+  }
+
+  self.postMessage({ type: "status", status: "loading" } satisfies WorkerResponse);
+  const origin = self.location.origin;
+  ensureWasmConfigured(origin);
+
+  const profile = getChessBotProfile("prime-hershey");
+  const baseUrls = [resolveAssetUrl(profile.modelUrl, origin)];
+  if (profile.fallbackModelUrl && !baseUrls.includes(profile.fallbackModelUrl)) {
+    baseUrls.push(profile.fallbackModelUrl);
+  }
+
+  const styleUrls = [
+    resolveAssetUrl(
+      profile.styleModelUrl ?? "/models/prime-hershey-style.onnx",
+      origin
+    ),
+  ];
+  if (
+    profile.fallbackStyleModelUrl &&
+    !styleUrls.includes(profile.fallbackStyleModelUrl)
+  ) {
+    styleUrls.push(profile.fallbackStyleModelUrl);
+  }
+
+  const bookUrls = [
+    resolveAssetUrl(
+      profile.bookUrl ?? "/models/prime-hershey-book.json",
+      origin
+    ),
+  ];
+  if (profile.fallbackBookUrl && !bookUrls.includes(profile.fallbackBookUrl)) {
+    bookUrls.push(profile.fallbackBookUrl);
+  }
+
+  primeHersheySessionsPromise = (async () => {
+    const [baseBuf, styleBuf, bookData] = await Promise.all([
+      fetchModelBuffer(baseUrls),
+      fetchModelBuffer(styleUrls),
+      fetchJsonWithFallback<PrimeHersheyBook>(bookUrls),
+    ]);
+
+    const baseSession = await ort.InferenceSession.create(
+      new Uint8Array(baseBuf),
+      { executionProviders: ["wasm"] }
+    );
+    const styleSession = await ort.InferenceSession.create(
+      new Uint8Array(styleBuf),
+      { executionProviders: ["wasm"] }
+    );
+
+    self.postMessage({ type: "status", status: "ready" } satisfies WorkerResponse);
+    return {
+      baseSession,
+      styleSession,
+      book: bookData ?? {},
+    };
+  })().catch((err) => {
+    primeHersheySessionsPromise = null;
+    throw err;
+  });
+
+  return primeHersheySessionsPromise;
+}
 
 function resolveAssetUrl(urlOrPath: string, origin: string): string {
   if (/^https?:\/\//i.test(urlOrPath)) {
@@ -71,14 +174,7 @@ async function getSession(botId: ChessBotId): Promise<ort.InferenceSession> {
 
   self.postMessage({ type: "status", status: "loading" } satisfies WorkerResponse);
   const origin = self.location.origin;
-
-  if (!wasmConfigured) {
-    wasmConfigured = true;
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.wasmPaths = {
-      wasm: resolveAssetUrl(CHESS_BOT_CONFIG.wasmUrl, origin),
-    };
-  }
+  ensureWasmConfigured(origin);
 
   const profile = getChessBotProfile(botId);
   const candidates = [resolveAssetUrl(profile.modelUrl, origin)];
@@ -114,9 +210,17 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (msg.type === "preload") {
     try {
-      await getSession(botId);
+      const profile = getChessBotProfile(botId);
+      if (profile.engineType === "prime-hershey") {
+        await getPrimeHersheySessions();
+      } else {
+        await getSession(botId);
+      }
     } catch (err) {
       sessionPromises.delete(botId);
+      if (botId === "prime-hershey") {
+        primeHersheySessionsPromise = null;
+      }
       self.postMessage({
         type: "error",
         message: err instanceof Error ? err.message : "Failed to load ONNX model",
@@ -128,6 +232,28 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (msg.type === "move") {
     try {
       const profile = getChessBotProfile(botId);
+
+      if (profile.engineType === "prime-hershey") {
+        const sessions = await getPrimeHersheySessions();
+        self.postMessage({
+          type: "status",
+          status: "thinking",
+        } satisfies WorkerResponse);
+        const result = await selectPrimeHersheyMove(
+          sessions,
+          msg.fen,
+          msg.moveHistory
+        );
+        self.postMessage({
+          type: "move",
+          requestId: msg.requestId,
+          uci: result.uci,
+          san: result.san,
+          value: result.value,
+        } satisfies WorkerResponse);
+        return;
+      }
+
       const chess = new Chess(msg.fen);
 
       const trapHit = lookupTrapBookMove(chess, profile.trapBook);

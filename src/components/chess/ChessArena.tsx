@@ -109,13 +109,19 @@ const BOT_ACCENT_STYLES: Record<
       "border-white/80 bg-[#1c1c21] ring-1 ring-white/30 shadow-[0_0_28px_rgba(255,255,255,0.14)]",
     pill: "text-zinc-400",
   },
+  cyan: {
+    selectedCard:
+      "border-white/80 bg-[#1c1c21] ring-1 ring-white/30 shadow-[0_0_28px_rgba(255,255,255,0.14)]",
+    pill: "text-zinc-400",
+  },
 };
 
 function isValidBotId(value: string | null): value is ChessBotId {
   return (
     value === "hershey-800" ||
     value === "scholar-1300" ||
-    value === "trickster-1700"
+    value === "trickster-1700" ||
+    value === "prime-hershey"
   );
 }
 
@@ -838,11 +844,16 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
       };
 
       worker.addEventListener("message", onReply);
+      const moveHistory = historyRef.current.map((e) => {
+        const promoMatch = e.san.match(/=([QRBN])/);
+        return `${e.from}${e.to}${promoMatch ? promoMatch[1].toLowerCase() : ""}`;
+      });
       worker.postMessage({
         type: "move",
         requestId: reqId,
         fen: boardAfterWhiteFen,
         botId: selectedBotIdRef.current,
+        moveHistory,
       } satisfies WorkerRequest);
     },
     [syncPreMoves]
@@ -1892,12 +1903,12 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
       {!hasStartedMatch ? (
         /* STAGE 1: Full-Page Opponent Catalog */
-        <main className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
+        <main className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
           <p className="font-mono-ui mb-7 text-xs tracking-[0.22em] text-zinc-400 uppercase sm:mb-9">
             Choose Your Opponent
           </p>
 
-          <div className="grid w-full grid-cols-1 gap-5 md:grid-cols-3">
+          <div className="grid w-full grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
             {CHESS_BOT_PROFILES.map((profile) => {
               const isPicked = previewBotId === profile.id;
               const accentStyle = BOT_ACCENT_STYLES[profile.accent];

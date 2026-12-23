@@ -1,6 +1,12 @@
-export type ChessBotId = "hershey-800" | "scholar-1300" | "trickster-1700";
+export type ChessBotId =
+  | "hershey-800"
+  | "scholar-1300"
+  | "trickster-1700"
+  | "prime-hershey";
 
-export type ChessBotAccent = "emerald" | "amber" | "purple";
+export type ChessBotAccent = "emerald" | "amber" | "purple" | "cyan";
+
+export type ChessBotEngineType = "standard" | "prime-hershey";
 
 export type TrapBookMode = "off" | "white" | "black" | "both";
 
@@ -27,6 +33,11 @@ export interface ChessBotProfile {
   readonly trapBook: TrapBookMode;
   readonly modelUrl: string;
   readonly fallbackModelUrl: string | null;
+  readonly engineType?: ChessBotEngineType;
+  readonly styleModelUrl?: string;
+  readonly fallbackStyleModelUrl?: string | null;
+  readonly bookUrl?: string;
+  readonly fallbackBookUrl?: string | null;
 }
 
 export interface ChessBotConfig {
@@ -96,7 +107,7 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     name: "Trickster Hershey",
     rating: 1550,
     displayName: "Trickster Hershey (1550)",
-    tagline: "Advanced",
+    tagline: "Upper Intermediate",
     gamesTrained: "200K games",
     record: { wins: 0, draws: 0, losses: 0 },
     description:
@@ -111,6 +122,36 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
       process.env.NEXT_PUBLIC_CHESS_TRICKSTER_MODEL_URL?.trim() ||
       "/models/trickster-hershey.onnx",
     fallbackModelUrl: deriveSupabaseChessModelUrl("chess-trickster", "trickster-hershey.onnx"),
+  },
+  {
+    id: "prime-hershey",
+    name: "Prime Hershey",
+    rating: 1700,
+    displayName: "Prime Hershey (1700)",
+    tagline: "Advanced",
+    gamesTrained: "Fine-tuned 50K games + centaur",
+    record: { wins: 0, draws: 0, losses: 0 },
+    description:
+      "Probably the best version of Hershey right now, fine-tuned from previous models and likes to play the Nimzo-Larsen and Owen's Defence, good luck.",
+    avatarUrl: "/avatars/prime-hershey.webp",
+    cutoutAvatarUrl: "/avatars/bg-removed/prime-hershey.png",
+    accent: "cyan",
+    temperature: 0.5,
+    safe: false,
+    trapBook: "off",
+    engineType: "prime-hershey",
+    modelUrl:
+      process.env.NEXT_PUBLIC_CHESS_PRIME_BASE_MODEL_URL?.trim() ||
+      "/models/prime-hershey-base.onnx",
+    fallbackModelUrl: deriveSupabaseChessModelUrl("chess-prime", "prime-hershey-base.onnx"),
+    styleModelUrl:
+      process.env.NEXT_PUBLIC_CHESS_PRIME_STYLE_MODEL_URL?.trim() ||
+      "/models/prime-hershey-style.onnx",
+    fallbackStyleModelUrl: deriveSupabaseChessModelUrl("chess-prime", "prime-hershey-style.onnx"),
+    bookUrl:
+      process.env.NEXT_PUBLIC_CHESS_PRIME_BOOK_URL?.trim() ||
+      "/models/prime-hershey-book.json",
+    fallbackBookUrl: deriveSupabaseChessModelUrl("chess-prime", "prime-hershey-book.json"),
   },
 ];
 
