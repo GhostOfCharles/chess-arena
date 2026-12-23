@@ -1,0 +1,5 @@
+# Exclude heavy or local-only files from Vercel deployment uploads
+assets
+scripts
+public/models
+public/onnx

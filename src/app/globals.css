@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+:root {
+  --font-unbounded: "Unbounded", sans-serif;
+  --font-inter: "Inter", sans-serif;
+  --font-jetbrains-mono: "JetBrains Mono", monospace;
+}
+
+@theme inline {
+  --font-display: var(--font-unbounded);
+  --font-sans: var(--font-inter);
+  --font-mono: var(--font-jetbrains-mono);
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: #0a0a0a;
+  color: #ffffff;
+}
+
+body {
+  background-color: #0a0a0a;
+  color: #ffffff;
+  font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+}
+
+.bg-grid-pattern {
+  background-color: #0a0a0a;
+  background-image:
+    radial-gradient(ellipse 55% 60% at 0% 45%, rgba(255, 255, 255, 0.045), transparent 70%),
+    radial-gradient(ellipse 55% 60% at 100% 45%, rgba(255, 255, 255, 0.045), transparent 70%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.036) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.036) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 2.75rem 2.75rem, 2.75rem 2.75rem;
+}
+
+.font-display {
+  font-family: var(--font-unbounded), sans-serif;
+}
+
+.font-mono-ui {
+  font-family: var(--font-jetbrains-mono), monospace;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0a0a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f3f46;
+}
+
+@keyframes bolt-idle-pulse {
+  0%,
+  100% {
+    color: #a1a1aa;
+    filter: drop-shadow(0 0 0 rgba(255, 255, 255, 0));
+  }
+  50% {
+    color: #ffffff;
+    filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.65));
+  }
+}
+
+@keyframes bolt-cyan-pulse {
+  0%,
+  100% {
+    color: #22d3ee;
+    filter: drop-shadow(0 0 4px rgba(34, 211, 238, 0.55));
+  }
+  50% {
+    color: #67e8f9;
+    filter: drop-shadow(0 0 11px rgba(34, 211, 238, 0.95));
+  }
+}
+
+.bolt-idle-glow {
+  animation: bolt-idle-pulse 2.4s ease-in-out infinite;
+}
+
+.bolt-cyan-glow {
+  animation: bolt-cyan-pulse 1.6s ease-in-out infinite;
+}
