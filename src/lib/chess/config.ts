@@ -55,7 +55,7 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     gamesTrained: "100K games",
     record: { wins: 0, draws: 0, losses: 0 },
     description:
-      "Trained on 800-elo Chess.com games, perfect for casual play.",
+      "Trained on Chess.com games, perfect for casual play.",
     avatarUrl: "/avatars/hershey.webp",
     temperature: 0.8,
     safe: false,
@@ -73,7 +73,7 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     gamesTrained: "150K games",
     record: { wins: 0, draws: 0, losses: 0 },
     description:
-      "Trained on 1300-elo Chess.com games, much more tactical and harder to beat.",
+      "Trained on Chess.com games, much more tactical and harder to beat.",
     avatarUrl: "/avatars/scholar-hershey.webp",
     temperature: 0.3,
     safe: false,
@@ -86,13 +86,13 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
   {
     id: "trickster-1700",
     name: "Trickster Hershey",
-    rating: 1700,
-    displayName: "Trickster Hershey (1700)",
+    rating: 1550,
+    displayName: "Trickster Hershey (1550)",
     tagline: "Advanced",
     gamesTrained: "200K games",
     record: { wins: 0, draws: 0, losses: 0 },
     description:
-      "Trained on 1700-elo Chess.com games and fine-tuned to be aggressive, watch out for tricks.",
+      "Trained on Chess.com games and fine-tuned to be aggressive, watch out for tricks.",
     avatarUrl: "/avatars/trickster-hershey.webp",
     temperature: 0.2,
     safe: true,
