@@ -21,6 +21,7 @@ import {
 import {
   CHESS_BOT_CONFIG,
   CHESS_BOT_PROFILES,
+  type ChessBotAccent,
   type ChessBotId,
   getChessBotProfile,
 } from "@/lib/chess/config";
@@ -48,14 +49,12 @@ interface ChessArenaProps {
 
 type BotStatus = "idle" | "loading" | "thinking" | "error";
 
-interface DragPieceState {
+interface ActiveDragState {
   from: Square;
   piece: { type: PieceSymbol; color: Color };
-  startX: number;
-  startY: number;
-  clientX: number;
-  clientY: number;
-  active: boolean;
+  squareSize: number;
+  initialX: number;
+  initialY: number;
 }
 
 interface PendingPromotion {
@@ -87,6 +86,30 @@ const PROMOTION_PIECES: PieceSymbol[] = ["q", "r", "b", "n"];
 const INITIAL_FEN = new Chess().fen();
 const INITIAL_CLOCK_MS = 10 * 60 * 1000;
 const USERNAME_REGEX = /^[A-Za-z0-9_]{6,20}$/;
+
+const BOT_ACCENT_STYLES: Record<
+  ChessBotAccent,
+  {
+    selectedCard: string;
+    pill: string;
+  }
+> = {
+  emerald: {
+    selectedCard:
+      "border-emerald-400/80 bg-[#1a1f1e] ring-1 ring-emerald-400/30 shadow-[0_0_28px_rgba(52,211,153,0.14)]",
+    pill: "bg-emerald-500/15 text-emerald-300 border border-emerald-400/20",
+  },
+  amber: {
+    selectedCard:
+      "border-amber-400/80 bg-[#1f1c16] ring-1 ring-amber-400/30 shadow-[0_0_28px_rgba(251,191,36,0.14)]",
+    pill: "bg-amber-500/15 text-amber-300 border border-amber-400/20",
+  },
+  purple: {
+    selectedCard:
+      "border-purple-400/80 bg-[#1d1822] ring-1 ring-purple-400/30 shadow-[0_0_28px_rgba(192,132,252,0.14)]",
+    pill: "bg-purple-500/15 text-purple-300 border border-purple-400/20",
+  },
+};
 
 function isValidBotId(value: string | null): value is ChessBotId {
   return (
@@ -219,9 +242,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     : "hershey-800";
 
   const [selectedBotId, setSelectedBotId] = useState<ChessBotId>(initialBot);
-  const [previewBotId, setPreviewBotId] = useState<ChessBotId | null>(
-    isValidBotId(initialQueryBot) ? initialQueryBot : null
-  );
+  const [previewBotId, setPreviewBotId] = useState<ChessBotId>(initialBot);
   const [hasStartedMatch, setHasStartedMatch] = useState(false);
   const [fastMode, setFastMode] = useState(false);
   const [manualFlip, setManualFlip] = useState(false);
@@ -235,7 +256,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   const [preMoves, setPreMoves] = useState<QueuedPremove[]>([]);
   const [pendingPromotion, setPendingPromotion] =
     useState<PendingPromotion | null>(null);
-  const [dragPiece, setDragPiece] = useState<DragPieceState | null>(null);
+  const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
 
   const [botStatus, setBotStatus] = useState<BotStatus>("idle");
   const [botError, setBotError] = useState<string | null>(null);
@@ -249,6 +270,9 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   const [muted, setMuted] = useState(false);
   const [username, setUsername] = useState<string | null>(null);
   const [showUsernamePrompt, setShowUsernamePrompt] = useState(false);
+  const [usernamePromptMode, setUsernamePromptMode] = useState<"start" | "edit">(
+    "start"
+  );
   const [usernameDraft, setUsernameDraft] = useState("");
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [colorPreference, setColorPreference] = useState<"w" | "b" | "random">(
@@ -264,6 +288,14 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   const boardRef = useRef<HTMLDivElement>(null);
   const movesEndRef = useRef<HTMLDivElement>(null);
   const suppressNextClickRef = useRef(false);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const attemptMoveRef = useRef<
+    (from: Square, to: Square, fromDrag?: boolean) => void
+  >(() => {});
+  const attemptPremoveRef = useRef<
+    (from: Square, to: Square, fromDrag?: boolean) => void
+  >(() => {});
 
   const workerRef = useRef<Worker | null>(null);
   const soundRef = useRef<ChessSoundPlayer | null>(null);
@@ -289,6 +321,10 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   const lastClockTickRef = useRef(0);
   const whiteTimeRef = useRef(INITIAL_CLOCK_MS);
   const blackTimeRef = useRef(INITIAL_CLOCK_MS);
+  const displayedClockRef = useRef<{ w: string; b: string }>({
+    w: formatClock(INITIAL_CLOCK_MS),
+    b: formatClock(INITIAL_CLOCK_MS),
+  });
   const lowTimePlayedRef = useRef<{ w: boolean; b: boolean }>({
     w: false,
     b: false,
@@ -370,9 +406,9 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
   const activeTargetSource = useMemo<Square | null>(() => {
     if (!isViewingLive || isGameOver) return null;
-    if (dragPiece && dragPiece.active) return dragPiece.from;
+    if (activeDrag) return activeDrag.from;
     return selectedSquare;
-  }, [dragPiece, isGameOver, isViewingLive, selectedSquare]);
+  }, [activeDrag, isGameOver, isViewingLive, selectedSquare]);
 
   const targetSquares = useMemo(() => {
     const targets = new Set<Square>();
@@ -467,6 +503,10 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     };
 
     worker.addEventListener("message", handleWorkerMessage);
+    worker.postMessage({
+      type: "preload",
+      botId: selectedBotIdRef.current,
+    } satisfies WorkerRequest);
 
     return () => {
       worker.removeEventListener("message", handleWorkerMessage);
@@ -485,15 +525,23 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
       const dt = Math.max(0, now - lastClockTickRef.current);
       lastClockTickRef.current = now;
 
-      const board = new Chess(liveFenRef.current);
-      if (board.isGameOver() || timeoutWinnerRef.current || resignedRef.current)
-        return;
+      if (timeoutWinnerRef.current || resignedRef.current) return;
 
-      const turn = board.turn();
+      const turn: Color = liveFenRef.current.split(" ")[1] === "b" ? "b" : "w";
       if (turn === "w") {
-        const nextMs = Math.max(0, whiteTimeRef.current - dt);
+        const prevMs = whiteTimeRef.current;
+        const nextMs = Math.max(0, prevMs - dt);
         whiteTimeRef.current = nextMs;
-        setWhiteTimeMs(nextMs);
+        const nextLabel = formatClock(nextMs);
+        const crossedLow = prevMs > 10_000 && nextMs <= 10_000;
+        if (
+          nextLabel !== displayedClockRef.current.w ||
+          crossedLow ||
+          nextMs === 0
+        ) {
+          displayedClockRef.current.w = nextLabel;
+          setWhiteTimeMs(nextMs);
+        }
 
         if (nextMs <= 10_000 && nextMs > 0 && !lowTimePlayedRef.current.w) {
           lowTimePlayedRef.current.w = true;
@@ -509,9 +557,19 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
           soundRef.current?.play("game-end");
         }
       } else {
-        const nextMs = Math.max(0, blackTimeRef.current - dt);
+        const prevMs = blackTimeRef.current;
+        const nextMs = Math.max(0, prevMs - dt);
         blackTimeRef.current = nextMs;
-        setBlackTimeMs(nextMs);
+        const nextLabel = formatClock(nextMs);
+        const crossedLow = prevMs > 10_000 && nextMs <= 10_000;
+        if (
+          nextLabel !== displayedClockRef.current.b ||
+          crossedLow ||
+          nextMs === 0
+        ) {
+          displayedClockRef.current.b = nextLabel;
+          setBlackTimeMs(nextMs);
+        }
 
         if (nextMs <= 10_000 && nextMs > 0 && !lowTimePlayedRef.current.b) {
           lowTimePlayedRef.current.b = true;
@@ -1018,6 +1076,17 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     }
 
     const piece = displayedBoardMap.get(sq);
+    if (
+      turn !== playerColorRef.current &&
+      preMovesRef.current.length > 0 &&
+      (premoveHighlightedSquares.has(sq) ||
+        !piece ||
+        piece.color !== playerColorRef.current)
+    ) {
+      clearQueuedPremoves();
+      return;
+    }
+
     if (piece && piece.color === playerColorRef.current) {
       setSelectedSquare(sq);
     } else {
@@ -1050,54 +1119,15 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   );
 
   useEffect(() => {
-    if (!dragPiece) return;
+    attemptMoveRef.current = attemptMove;
+    attemptPremoveRef.current = attemptPremove;
+  }, [attemptMove, attemptPremove]);
 
-    const onPointerMove = (e: PointerEvent) => {
-      setDragPiece((prev) => {
-        if (!prev) return null;
-        const movedEnough =
-          prev.active ||
-          Math.hypot(e.clientX - prev.startX, e.clientY - prev.startY) > 6;
-        if (movedEnough && !prev.active) {
-          setSelectedSquare(prev.from);
-        }
-        return {
-          ...prev,
-          active: movedEnough,
-          clientX: e.clientX,
-          clientY: e.clientY,
-        };
-      });
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      const targetSq = getSquareFromPoint(e.clientX, e.clientY);
-      const sourceSq = dragPiece.from;
-      const wasActiveDrag = dragPiece.active;
-      setDragPiece(null);
-
-      if (wasActiveDrag) {
-        suppressNextClickRef.current = true;
-        if (targetSq && targetSq !== sourceSq) {
-          const liveTurn = new Chess(liveFenRef.current).turn();
-          if (liveTurn === playerColorRef.current) {
-            attemptMove(sourceSq, targetSq, true);
-          } else {
-            attemptPremove(sourceSq, targetSq, true);
-          }
-        }
-      }
-    };
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
+  useEffect(() => {
     return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      dragCleanupRef.current?.();
     };
-  }, [attemptMove, attemptPremove, dragPiece, getSquareFromPoint]);
+  }, []);
 
   const handlePiecePointerDown = (
     e: React.PointerEvent,
@@ -1113,15 +1143,67 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     ) {
       return;
     }
-    setDragPiece({
-      from: sq,
-      piece,
-      startX: e.clientX,
-      startY: e.clientY,
-      clientX: e.clientX,
-      clientY: e.clientY,
-      active: false,
-    });
+
+    dragCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const rect = boardRef.current?.getBoundingClientRect();
+    const squareSize = rect ? rect.width / 8 : 68;
+    let isActive = false;
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (!isActive) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) <= 6) {
+          return;
+        }
+        isActive = true;
+        setSelectedSquare(sq);
+        setActiveDrag({
+          from: sq,
+          piece,
+          squareSize,
+          initialX: ev.clientX,
+          initialY: ev.clientY,
+        });
+        return;
+      }
+      if (dragGhostRef.current) {
+        dragGhostRef.current.style.transform = `translate3d(${ev.clientX}px, ${ev.clientY}px, 0) translate(-50%, -50%)`;
+      }
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      cleanup();
+      if (!isActive) return;
+
+      suppressNextClickRef.current = true;
+      setActiveDrag(null);
+      const targetSq = getSquareFromPoint(ev.clientX, ev.clientY);
+      if (targetSq && targetSq !== sq) {
+        const liveTurn: Color =
+          liveFenRef.current.split(" ")[1] === "b" ? "b" : "w";
+        if (liveTurn === playerColorRef.current) {
+          attemptMoveRef.current(sq, targetSq, true);
+        } else {
+          attemptPremoveRef.current(sq, targetSq, true);
+        }
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
   };
 
   const refreshBotRecords = useCallback(async () => {
@@ -1285,11 +1367,16 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     resignedRef.current = false;
     whiteTimeRef.current = INITIAL_CLOCK_MS;
     blackTimeRef.current = INITIAL_CLOCK_MS;
+    displayedClockRef.current = {
+      w: formatClock(INITIAL_CLOCK_MS),
+      b: formatClock(INITIAL_CLOCK_MS),
+    };
     timeManagerRef.current.reset(1);
     lowTimePlayedRef.current = { w: false, b: false };
     turnStartedAtRef.current = performance.now();
     lastClockTickRef.current = performance.now();
 
+    dragCleanupRef.current?.();
     setFen(INITIAL_FEN);
     setHistoryEntries([]);
     setViewPly(null);
@@ -1297,7 +1384,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     setSelectedSquare(null);
     setPreMoves([]);
     setPendingPromotion(null);
-    setDragPiece(null);
+    setActiveDrag(null);
     setBotError(null);
     setBotStatus("idle");
     setWhiteEval(0);
@@ -1356,7 +1443,10 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
   const handleStartMatch = useCallback(() => {
     if (!previewBotId) return;
+    selectedBotIdRef.current = previewBotId;
+    setSelectedBotId(previewBotId);
     if (!username) {
+      setUsernamePromptMode("start");
       setUsernameDraft("");
       setUsernameError(null);
       setShowUsernamePrompt(true);
@@ -1364,6 +1454,13 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     }
     startMatchWithColor();
   }, [previewBotId, startMatchWithColor, username]);
+
+  const handleOpenEditUsername = useCallback(() => {
+    setUsernamePromptMode("edit");
+    setUsernameDraft(username ?? "");
+    setUsernameError(null);
+    setShowUsernamePrompt(true);
+  }, [username]);
 
   const handleConfirmUsername = useCallback(
     (e: React.FormEvent) => {
@@ -1384,15 +1481,17 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
       setUsername(trimmed);
       setUsernameError(null);
       setShowUsernamePrompt(false);
-      startMatchWithColor();
+      if (usernamePromptMode === "start") {
+        startMatchWithColor();
+      }
     },
-    [startMatchWithColor, usernameDraft]
+    [startMatchWithColor, usernameDraft, usernamePromptMode]
   );
 
   const handleSwitchBot = useCallback(() => {
     handlePlayAgain();
     setHasStartedMatch(false);
-    setPreviewBotId(null);
+    setPreviewBotId(selectedBotIdRef.current);
   }, [handlePlayAgain]);
 
   const handleToggleMute = () => {
@@ -1484,109 +1583,232 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     playerColor === "w" ? whiteClockActive : blackClockActive;
   const humanClockMs = playerColor === "w" ? whiteTimeMs : blackTimeMs;
 
-  const botBarNode = (
-    <div className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#16161a]/90 px-3.5 py-2.5">
-      {displayedBotProfile ? (
-        <div className="flex items-center gap-3">
-          <img
-            src={displayedBotProfile.avatarUrl}
-            alt={displayedBotProfile.displayName}
-            className="h-9 w-9 rounded-lg border border-white/10 bg-zinc-900 object-cover sm:h-10 sm:w-10"
-          />
-          <div>
-            <p className="text-xs font-semibold text-white sm:text-sm">
-              {displayedBotProfile.displayName}
-            </p>
-            <p className="font-mono-ui text-[11px] text-zinc-400">
-              {playerColor === "w" ? "Playing Black" : "Playing White"}
-              {botStatus === "loading"
-                ? " · loading"
-                : botStatus === "thinking"
-                  ? " · thinking"
-                  : ""}
-            </p>
-          </div>
-        </div>
+  const previewProfile = getChessBotProfile(previewBotId);
+
+  const playbackStrip = (
+    <div className="grid grid-cols-6 divide-x divide-white/[0.06] border-y border-white/[0.07] bg-[#19191f]">
+      <button
+        type="button"
+        onClick={() => setManualFlip((prev) => !prev)}
+        aria-label="Flip board"
+        title="Flip board"
+        className="flex h-10 items-center justify-center text-zinc-400 transition-colors hover:bg-white/[0.05] hover:text-white"
+      >
+        <ArrowUpDown className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={jumpToStart}
+        disabled={historyEntries.length === 0 || currentHighlightedPly === 0}
+        aria-label="Jump to start position"
+        title="First move"
+        className="flex h-10 items-center justify-center text-zinc-300 transition-colors hover:bg-white/[0.05] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+      >
+        <ChevronsLeft className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={stepBack}
+        disabled={historyEntries.length === 0 || currentHighlightedPly === 0}
+        aria-label="Previous move"
+        title="Previous move"
+        className="flex h-10 items-center justify-center text-zinc-300 transition-colors hover:bg-white/[0.05] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+      >
+        <ChevronLeft className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={toggleReplay}
+        disabled={historyEntries.length === 0}
+        aria-label={isReplaying ? "Pause replay" : "Play move replay"}
+        title={isReplaying ? "Pause replay" : "Auto-replay"}
+        className="flex h-10 items-center justify-center text-zinc-200 transition-colors hover:bg-white/[0.05] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+      >
+        {isReplaying ? (
+          <Pause className="h-4 w-4" />
+        ) : (
+          <Play className="h-4 w-4" />
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={stepForward}
+        disabled={isViewingLive}
+        aria-label="Next move"
+        title="Next move"
+        className="flex h-10 items-center justify-center text-zinc-300 transition-colors hover:bg-white/[0.05] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+      >
+        <ChevronRight className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={jumpToLive}
+        disabled={isViewingLive}
+        aria-label="Jump to latest live position"
+        title="Latest move"
+        className="flex h-10 items-center justify-center text-zinc-300 transition-colors hover:bg-white/[0.05] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+      >
+        <ChevronsRight className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
+  const moveListContent = (
+    <>
+      {moveRows.length === 0 ? (
+        <p className="py-8 text-center text-xs text-zinc-500">
+          Make your first move on the board to start.
+        </p>
       ) : (
-        <div className="flex items-center gap-3">
-          <div
-            aria-hidden="true"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-dashed border-white/25 bg-[#111115] text-xs font-bold text-zinc-500 sm:h-10 sm:w-10"
-          >
-            ?
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-zinc-300 sm:text-sm">
-              Choose a bot
-            </p>
-            <p className="font-mono-ui text-[11px] text-zinc-500">
-              {playerColor === "w" ? "Playing Black" : "Playing White"}
-            </p>
-          </div>
+        <div className="space-y-0.5">
+          {moveRows.map((row) => (
+            <div
+              key={row.moveNumber}
+              className="font-mono-ui grid grid-cols-[2.5rem_1fr_1fr] items-center gap-x-1 rounded-md px-2 py-1 text-[13px] odd:bg-white/[0.025]"
+            >
+              <span className="text-xs text-zinc-500">{row.moveNumber}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReplaying(false);
+                  setViewPly(row.white.ply);
+                }}
+                className={`rounded px-2 py-0.5 text-left transition-colors ${
+                  currentHighlightedPly === row.white.ply
+                    ? "bg-white/[0.14] font-semibold text-white"
+                    : "text-zinc-200 hover:bg-white/[0.06]"
+                }`}
+              >
+                {row.white.san}
+              </button>
+              {row.black ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!row.black) return;
+                    setIsReplaying(false);
+                    setViewPly(row.black.ply);
+                  }}
+                  className={`rounded px-2 py-0.5 text-left transition-colors ${
+                    currentHighlightedPly === row.black.ply
+                      ? "bg-white/[0.14] font-semibold text-white"
+                      : "text-zinc-300 hover:bg-white/[0.06]"
+                  }`}
+                >
+                  {row.black.san}
+                </button>
+              ) : (
+                <span />
+              )}
+            </div>
+          ))}
+          <div ref={movesEndRef} />
         </div>
       )}
+    </>
+  );
 
-      <div
-        className={`font-mono-ui rounded-md border px-2.5 py-1 text-sm font-semibold tabular-nums transition-colors ${
-          botClockActive && botClockMs <= 10_000
-            ? "animate-pulse border-red-500/50 bg-red-950/70 text-red-300"
-            : botClockActive
-              ? "border-white/25 bg-[#23232a] text-white"
-              : "border-white/[0.08] bg-[#111114] text-zinc-300"
-        }`}
+  const inlineStatePills = !isViewingLive ? (
+    <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2">
+      <button
+        type="button"
+        onClick={jumpToLive}
+        className="font-mono-ui rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-200 transition-colors hover:bg-white/[0.12]"
       >
-        {formatClock(botClockMs)}
-      </div>
+        Return to Live
+      </button>
     </div>
-  );
+  ) : null;
 
-  const playerBarNode = (
-    <div className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-[#16161a]/90 px-3.5 py-2.5">
-      <div className="flex items-center gap-3">
-        <img
-          src="/avatars/player.svg"
-          alt={username ?? "You"}
-          className="h-9 w-9 rounded-lg border border-white/10 bg-zinc-900 object-cover sm:h-10 sm:w-10"
-        />
-        <div>
-          <p className="text-xs font-semibold text-white sm:text-sm">
-            {username ?? "You"}
-          </p>
-          <p className="font-mono-ui text-[11px] text-zinc-400">
-            {playerColor === "w" ? "Playing White" : "Playing Black"}
-          </p>
-        </div>
+  const actionRowNode = gameOverMessage ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] bg-[#18181f] px-3.5 py-2.5">
+      <div className="min-w-0">
+        <p className="truncate text-xs font-semibold text-white">
+          {gameOverMessage}
+        </p>
+        <p className="font-mono-ui text-[10px] text-zinc-400">
+          {historyEntries.length} half-moves played
+        </p>
       </div>
-
-      <div className="flex items-center gap-2">
-        {botError && (
-          <span
-            title={botError}
-            className="max-w-[140px] truncate text-[11px] text-red-400"
-          >
-            {botError}
-          </span>
-        )}
-        <div
-          className={`font-mono-ui rounded-md border px-2.5 py-1 text-sm font-semibold tabular-nums transition-colors ${
-            humanClockActive && humanClockMs <= 10_000
-              ? "animate-pulse border-red-500/50 bg-red-950/70 text-red-300"
-              : humanClockActive
-                ? "border-white/25 bg-[#23232a] text-white"
-                : "border-white/[0.08] bg-[#111114] text-zinc-300"
-          }`}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={handleRematch}
+          className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-semibold text-black transition-colors hover:bg-zinc-200"
         >
-          {formatClock(humanClockMs)}
-        </div>
+          <RotateCcw className="h-3 w-3" />
+          <span>Play again</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleSwitchBot}
+          className="rounded-lg border border-white/15 bg-[#222229] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white"
+        >
+          Switch Bot
+        </button>
       </div>
     </div>
+  ) : (
+    <div className="flex flex-wrap items-center justify-center gap-2 border-t border-white/[0.07] px-3 py-2.5">
+      <FastModeLightningButton
+        fastMode={fastMode}
+        onToggle={handleToggleFastMode}
+      />
+      <button
+        type="button"
+        onClick={handleSwitchBot}
+        className="rounded-lg border border-white/[0.1] bg-[#1c1c23] px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-white/25 hover:text-white"
+      >
+        Switch Bot
+      </button>
+      <button
+        type="button"
+        onClick={handleResign}
+        disabled={historyEntries.length === 0}
+        title="Resign game"
+        aria-label="Resign game"
+        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#1c1c23] px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <Flag className="h-3 w-3" />
+        <span>Resign</span>
+      </button>
+      <button
+        type="button"
+        onClick={handleRematch}
+        disabled={historyEntries.length === 0}
+        title="New game"
+        aria-label="New game"
+        className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-[#1c1c23] px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        <RotateCcw className="h-3 w-3" />
+        <span>Reset</span>
+      </button>
+    </div>
   );
+
+  const botClockBoxClass = (sizeClass: string) =>
+    `font-mono-ui rounded-xl border font-semibold tabular-nums tracking-tight transition-colors ${sizeClass} ${
+      botClockActive && botClockMs <= 10_000
+        ? "animate-pulse border-red-500/50 bg-red-950/70 text-red-300"
+        : botClockActive
+          ? "border-white/20 bg-[#21212a] text-white shadow-inner"
+          : "border-white/[0.08] bg-[#101014] text-zinc-300"
+    }`;
+
+  const humanClockBoxClass = (sizeClass: string) =>
+    `font-mono-ui rounded-xl border font-semibold tabular-nums tracking-tight transition-colors ${sizeClass} ${
+      humanClockActive && humanClockMs <= 10_000
+        ? "animate-pulse border-red-500/50 bg-red-950/70 text-red-300"
+        : humanClockActive
+          ? "border-white/20 bg-[#21212a] text-white shadow-inner"
+          : "border-white/[0.08] bg-[#101014] text-zinc-300"
+    }`;
 
   return (
     <div className="flex min-h-screen flex-col">
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0e0e11]/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1280px] items-center justify-between px-4 sm:px-6">
+        <div className="flex h-12 w-full items-center justify-between px-4 sm:px-5">
           <div className="flex items-center gap-3">
             {portfolioUrl && (
               <a
@@ -1608,15 +1830,14 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setManualFlip((prev) => !prev)}
-              aria-label="Flip board"
-              title="Flip board"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#18181d] text-zinc-400 transition-colors hover:border-white/20 hover:text-white"
-            >
-              <ArrowUpDown className="h-3.5 w-3.5" />
-            </button>
+            {!hasStartedMatch && (
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#18181d]">
+                <FastModeLightningButton
+                  fastMode={fastMode}
+                  onToggle={handleToggleFastMode}
+                />
+              </div>
+            )}
             <button
               type="button"
               onClick={handleToggleMute}
@@ -1634,44 +1855,196 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
         </div>
       </header>
 
-      {/* Main Chess.com-style Workspace */}
-      <main className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col justify-center px-3 py-4 sm:px-6 sm:py-6">
-        <div className="flex w-full flex-col gap-5 md:flex-row md:items-stretch lg:gap-7">
-          {/* Left Column: Eval Bar + Opponent + Glass Chessboard + Player */}
-          <div className="flex shrink-0 items-stretch justify-center gap-2.5 sm:gap-3.5">
-            {/* Vertical Eval Bar */}
-            <div
-              aria-label={`Position evaluation ${evalText}`}
-              className="relative flex w-6 shrink-0 flex-col justify-end overflow-hidden rounded-lg border border-white/[0.1] bg-[#1b1b20] shadow-inner sm:w-8"
-            >
-              <div
-                style={{ height: `${evalWhitePercent}%` }}
-                className="w-full bg-[#e4e4e7] transition-[height] duration-500 ease-out"
-              />
+      {!hasStartedMatch ? (
+        /* STAGE 1: Full-Page Opponent Catalog */
+        <main className="mx-auto flex w-full max-w-[1040px] flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
+          <p className="font-mono-ui mb-7 text-xs tracking-[0.22em] text-zinc-400 uppercase sm:mb-9">
+            Choose Your Opponent
+          </p>
 
-              {evalWhitePercent >= 50 ? (
-                <span className="font-mono-ui pointer-events-none absolute inset-x-0 bottom-1.5 text-center text-[9px] font-bold tracking-tight text-zinc-900 sm:text-[11px]">
-                  {evalText}
-                </span>
-              ) : (
-                <span className="font-mono-ui pointer-events-none absolute inset-x-0 top-1.5 text-center text-[9px] font-bold tracking-tight text-zinc-200 sm:text-[11px]">
-                  {evalText}
-                </span>
-              )}
+          <div className="grid w-full grid-cols-1 gap-5 md:grid-cols-3">
+            {CHESS_BOT_PROFILES.map((profile) => {
+              const isPicked = previewBotId === profile.id;
+              const accentStyle = BOT_ACCENT_STYLES[profile.accent];
+              const { wins, draws, losses } =
+                botRecords[profile.id] ?? profile.record;
+              const total = Math.max(1, wins + draws + losses);
+              const winPct = (wins / total) * 100;
+              const drawPct = (draws / total) * 100;
+              const lossPct = (losses / total) * 100;
+
+              return (
+                <button
+                  key={profile.id}
+                  type="button"
+                  onClick={() => handlePreviewBot(profile.id)}
+                  aria-pressed={isPicked}
+                  className={`group flex flex-col items-center rounded-2xl border p-6 text-center transition-all duration-200 ${
+                    isPicked
+                      ? accentStyle.selectedCard
+                      : "border-white/[0.08] bg-[#141418]/95 hover:border-white/20 hover:bg-[#19191f]"
+                  }`}
+                >
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.displayName}
+                    className="h-28 w-28 rounded-2xl border border-white/10 bg-zinc-900 object-cover shadow-lg transition-transform duration-300 group-hover:scale-[1.03]"
+                  />
+
+                  <p className="mt-5 text-base font-semibold text-white">
+                    {profile.name}{" "}
+                    <span className="font-mono-ui text-sm font-normal text-zinc-400">
+                      ({profile.rating})
+                    </span>
+                  </p>
+
+                  <span
+                    className={`font-mono-ui mt-2 rounded-md px-2.5 py-0.5 text-[11px] font-medium ${accentStyle.pill}`}
+                  >
+                    {profile.tagline}
+                  </span>
+
+                  <p className="mt-3.5 text-xs leading-relaxed text-zinc-400">
+                    {profile.description}
+                  </p>
+
+                  <div className="mt-auto flex w-full flex-col gap-1.5 pt-5">
+                    <div className="font-mono-ui flex w-full items-center justify-between text-[11px] tabular-nums">
+                      <span className="text-emerald-400">W {wins}</span>
+                      <span className="text-zinc-400">D {draws}</span>
+                      <span className="text-rose-400">L {losses}</span>
+                    </div>
+                    <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                      <div
+                        className="h-full bg-emerald-400 transition-[width] duration-300"
+                        style={{ width: `${winPct}%` }}
+                      />
+                      <div
+                        className="h-full bg-zinc-400 transition-[width] duration-300"
+                        style={{ width: `${drawPct}%` }}
+                      />
+                      <div
+                        className="h-full bg-rose-400 transition-[width] duration-300"
+                        style={{ width: `${lossPct}%` }}
+                      />
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-8 flex w-full max-w-sm flex-col items-center gap-4">
+            <div className="flex items-center gap-3">
+              <span className="font-mono-ui text-xs text-zinc-400">
+                Play as
+              </span>
+              <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#141418] p-1">
+                {(
+                  [
+                    { id: "w", label: "White" },
+                    { id: "b", label: "Black" },
+                    { id: "random", label: "Random" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setColorPreference(opt.id)}
+                    className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                      colorPreference === opt.id
+                        ? "bg-white text-black"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* Board Column */}
-            <div className="flex min-w-0 flex-1 flex-col justify-between gap-2.5 sm:max-w-[560px] md:w-[min(70vh,620px)] md:max-w-none lg:w-[min(74vh,660px)]">
-              {manualFlip ? playerBarNode : botBarNode}
+            <button
+              type="button"
+              onClick={handleStartMatch}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-6 py-3 text-sm font-semibold text-black shadow-lg transition-colors hover:bg-zinc-200"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>Play vs {previewProfile.displayName}</span>
+            </button>
+          </div>
+        </main>
+      ) : (
+        /* STAGE 2: Lichess-Inspired Active Match */
+        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col justify-center px-3 py-3 sm:px-6 md:py-4">
+          <div className="flex w-full flex-col items-center justify-center gap-3 md:flex-row md:items-center md:gap-6 lg:gap-8">
+            {/* Mobile Compact Bot Bar (< md) */}
+            <div className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-[#141418]/95 px-3 py-2 md:hidden">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="relative h-10 w-10 shrink-0 rounded-lg border border-white/15 bg-[#1f1f26]">
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[48px] items-end justify-center overflow-hidden rounded-b-[7px]">
+                    <img
+                      src={activeProfile.cutoutAvatarUrl}
+                      alt={activeProfile.name}
+                      className="h-[46px] w-[46px] max-w-none object-contain object-bottom"
+                    />
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        botStatus === "loading" || botStatus === "thinking"
+                          ? "animate-pulse bg-emerald-400"
+                          : "bg-zinc-500"
+                      }`}
+                    />
+                    <span className="truncate text-sm font-semibold text-white">
+                      {activeProfile.name}
+                    </span>
+                    <span className="font-mono-ui text-xs text-zinc-400">
+                      {activeProfile.rating}
+                    </span>
+                  </div>
+                  {(botStatus === "loading" || botStatus === "thinking") && (
+                    <p className="font-mono-ui text-[10px] text-zinc-400">
+                      {botStatus === "loading" ? "loading..." : "thinking..."}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className={botClockBoxClass("px-3 py-1 text-base")}>
+                {formatClock(botClockMs)}
+              </div>
+            </div>
 
-              {/* 8x8 Chessboard over glass.webp */}
+            {/* Center-Left Board Stage: Equal-Height Eval Bar + Maximized Chessboard */}
+            <div className="flex w-full items-stretch justify-center gap-2 sm:gap-3 md:w-auto md:shrink-0">
+              <div
+                aria-label={`Position evaluation ${evalText}`}
+                className="relative flex w-5 shrink-0 flex-col justify-end overflow-hidden rounded-lg border border-white/[0.1] bg-[#1b1b20] shadow-inner sm:w-6 md:w-6"
+              >
+                <div
+                  style={{ height: `${evalWhitePercent}%` }}
+                  className="w-full bg-[#e4e4e7] transition-[height] duration-500 ease-out"
+                />
+                {evalWhitePercent >= 50 ? (
+                  <span className="font-mono-ui pointer-events-none absolute inset-x-0 bottom-1.5 text-center text-[8px] font-bold tracking-tight text-zinc-900 sm:text-[10px]">
+                    {evalText}
+                  </span>
+                ) : (
+                  <span className="font-mono-ui pointer-events-none absolute inset-x-0 top-1.5 text-center text-[8px] font-bold tracking-tight text-zinc-200 sm:text-[10px]">
+                    {evalText}
+                  </span>
+                )}
+              </div>
+
               <div
                 ref={boardRef}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   clearQueuedPremoves();
                 }}
-                className="relative aspect-square w-full select-none overflow-hidden rounded-xl border border-white/[0.12] bg-[#1b1f26] shadow-2xl"
+                className="relative aspect-square w-full min-w-0 flex-1 select-none overflow-hidden rounded-xl border border-white/[0.12] bg-[#1b1f26] shadow-2xl md:w-[min(calc(100vh-8.5rem),730px,calc(100vw-440px))] md:flex-none"
               >
                 <img
                   src="/chess/board/glass.webp"
@@ -1696,7 +2069,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                             premoveHighlightedSquares.has(sq);
                           const isTarget = targetSquares.has(sq);
                           const isDraggedOrigin = Boolean(
-                            dragPiece?.active && dragPiece.from === sq
+                            activeDrag && activeDrag.from === sq
                           );
                           const isPremoveMode =
                             isViewingLive &&
@@ -1760,7 +2133,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
                               {isTarget && !piece && (
                                 <span
-                                  className={`pointer-events-none h-3 w-3 rounded-full sm:h-3.5 sm:w-3.5 ${
+                                  className={`pointer-events-none h-[32%] w-[32%] rounded-full ${
                                     isPremoveMode
                                       ? "bg-rose-400/65"
                                       : "bg-white/35"
@@ -1769,7 +2142,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                               )}
                               {isTarget && piece && (
                                 <span
-                                  className={`pointer-events-none absolute inset-1 rounded-full border-[3px] ${
+                                  className={`pointer-events-none absolute inset-[5%] rounded-full border-[4px] sm:border-[5px] ${
                                     isPremoveMode
                                       ? "border-rose-300/70"
                                       : "border-white/40"
@@ -1815,393 +2188,137 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                     </div>
                   </div>
                 )}
+              </div>
+            </div>
 
-                {!hasStartedMatch && (
-                  <div
-                    aria-label="Board locked until an opponent is selected"
-                    className="pointer-events-auto absolute inset-0 z-20 cursor-not-allowed bg-black/25"
-                  />
+            {/* Mobile Compact Player Bar (< md) */}
+            <div className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-[#141418]/95 px-3 py-2 md:hidden">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400" />
+                <button
+                  type="button"
+                  onClick={handleOpenEditUsername}
+                  title="Edit username"
+                  className="truncate text-sm font-semibold text-white transition-colors hover:text-zinc-300"
+                >
+                  {username ?? "You"}
+                </button>
+                {botError && (
+                  <span
+                    title={botError}
+                    className="max-w-[100px] truncate text-[10px] text-red-400"
+                  >
+                    {botError}
+                  </span>
                 )}
               </div>
-
-              {manualFlip ? botBarNode : playerBarNode}
-            </div>
-          </div>
-
-          {/* Right Column: Opponent Catalog or Moves + Replay Toolbar */}
-          <div className="w-full md:relative md:min-w-[340px] md:flex-1">
-            <div className="flex min-h-0 w-full flex-col gap-3 md:absolute md:inset-0">
-              {!hasStartedMatch ? (
-                <div className="flex min-h-[260px] flex-1 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#141418]">
-                  <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
-                    <span className="font-mono-ui text-[11px] tracking-[0.18em] text-zinc-400">
-                      CHOOSE YOUR OPPONENT
-                    </span>
-                    <FastModeLightningButton
-                      fastMode={fastMode}
-                      onToggle={handleToggleFastMode}
-                    />
-                  </div>
-
-                  <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
-                    {CHESS_BOT_PROFILES.map((profile) => {
-                      const isPicked = previewBotId === profile.id;
-                      const { wins, draws, losses } =
-                        botRecords[profile.id] ?? profile.record;
-                      const total = Math.max(1, wins + draws + losses);
-                      const winPct = (wins / total) * 100;
-                      const drawPct = (draws / total) * 100;
-                      const lossPct = (losses / total) * 100;
-                      return (
-                        <button
-                          key={profile.id}
-                          type="button"
-                          onClick={() => handlePreviewBot(profile.id)}
-                          className={`group flex w-full flex-col rounded-xl border p-4 text-left transition-all ${
-                            isPicked
-                              ? "border-white/40 bg-[#23232c] ring-1 ring-white/20"
-                              : "border-white/[0.08] bg-[#1a1a20]/90 hover:border-white/25 hover:bg-[#202028]"
-                          }`}
-                        >
-                          <div className="flex items-center gap-3.5">
-                            <img
-                              src={profile.avatarUrl}
-                              alt={profile.displayName}
-                              className="h-14 w-14 shrink-0 rounded-xl border border-white/15 bg-zinc-900 object-cover transition-transform duration-300 group-hover:scale-105"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm font-semibold text-white sm:text-[15px]">
-                                {profile.name}{" "}
-                                <span className="font-mono-ui text-xs font-normal text-zinc-400">
-                                  ({profile.rating})
-                                </span>
-                              </p>
-                              <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                                <span className="font-mono-ui rounded bg-white/[0.08] px-2 py-0.5 text-[11px] text-zinc-200">
-                                  {profile.tagline}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <p className="mt-3 text-xs leading-relaxed text-zinc-400">
-                            {profile.description}
-                          </p>
-
-                          <div className="mt-2.5 flex flex-col items-end gap-1 self-end">
-                            <div className="font-mono-ui flex items-center gap-1.5 text-[11px] tabular-nums">
-                              <span className="text-emerald-400">W {wins}</span>
-                              <span className="text-zinc-600">/</span>
-                              <span className="text-zinc-400">D {draws}</span>
-                              <span className="text-zinc-600">/</span>
-                              <span className="text-rose-400">L {losses}</span>
-                            </div>
-                            <div className="flex h-1 w-24 overflow-hidden rounded-full bg-white/10">
-                              <div
-                                className="h-full bg-emerald-400"
-                                style={{ width: `${winPct}%` }}
-                              />
-                              <div
-                                className="h-full bg-zinc-400"
-                                style={{ width: `${drawPct}%` }}
-                              />
-                              <div
-                                className="h-full bg-rose-400"
-                                style={{ width: `${lossPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
-
-                    <div className="flex items-center gap-3.5 rounded-xl border border-dashed border-white/15 bg-white/[0.02] p-4">
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-dashed border-white/20 text-base font-medium text-zinc-500">
-                        +
-                      </div>
-                      <div>
-                        <p className="text-sm font-medium text-zinc-400">
-                          More bots coming soon
-                        </p>
-                        <p className="font-mono-ui mt-0.5 text-[11px] text-zinc-600">
-                          Higher Elo checkpoints
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Start Match Footer */}
-                  <div className="space-y-2.5 border-t border-white/[0.07] bg-[#121216] p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono-ui text-[11px] text-zinc-400">
-                        Play as
-                      </span>
-                      <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#1a1a20] p-0.5">
-                        {(
-                          [
-                            { id: "w", label: "White" },
-                            { id: "b", label: "Black" },
-                            { id: "random", label: "Random" },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setColorPreference(opt.id)}
-                            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                              colorPreference === opt.id
-                                ? "bg-white text-black"
-                                : "text-zinc-400 hover:text-white"
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleStartMatch}
-                      disabled={!previewBotId}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-semibold text-black transition-all hover:bg-zinc-200 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-zinc-500 sm:text-sm"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      <span>
-                        {displayedBotProfile
-                          ? `Play vs ${displayedBotProfile.displayName}`
-                          : "Select a bot to play"}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex min-h-[260px] flex-1 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#141418]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-3">
-                    <span className="font-mono-ui text-[11px] tracking-[0.18em] text-zinc-400">
-                      MOVES
-                    </span>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {preMoves.length > 0 && isViewingLive && !isGameOver && (
-                        <button
-                          type="button"
-                          onClick={clearQueuedPremoves}
-                          className="font-mono-ui rounded border border-rose-400/30 bg-rose-500/15 px-2 py-0.5 text-[10px] text-rose-300 transition-colors hover:bg-rose-500/25"
-                        >
-                          Cancel premove ({preMoves.length})
-                        </button>
-                      )}
-                      {!isViewingLive && (
-                        <button
-                          type="button"
-                          onClick={jumpToLive}
-                          className="font-mono-ui rounded border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-200 transition-colors hover:bg-white/[0.12]"
-                        >
-                          Live
-                        </button>
-                      )}
-                      <FastModeLightningButton
-                        fastMode={fastMode}
-                        onToggle={handleToggleFastMode}
-                      />
-                      <button
-                        type="button"
-                        onClick={handleSwitchBot}
-                        className="rounded-md border border-white/[0.08] bg-[#1c1c21] px-2 py-1 text-[10px] text-zinc-300 transition-colors hover:border-white/20 hover:text-white"
-                      >
-                        Switch Bot
-                      </button>
-                      {!isGameOver && historyEntries.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleResign}
-                          title="Resign game"
-                          aria-label="Resign game"
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-500/20 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-300 transition-colors hover:border-rose-400/40 hover:bg-rose-500/20"
-                        >
-                          <Flag className="h-3 w-3" />
-                          <span>Resign</span>
-                        </button>
-                      )}
-                      {(isGameOver || historyEntries.length > 0) && (
-                        <button
-                          type="button"
-                          onClick={handleRematch}
-                          title="New game"
-                          aria-label="New game"
-                          className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#1c1c21] px-2 py-1 text-[10px] text-zinc-300 transition-colors hover:border-white/20 hover:text-white"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>Reset</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="max-h-64 min-h-0 flex-1 overflow-y-auto px-3 py-2 md:max-h-none">
-                    {moveRows.length === 0 ? (
-                      <p className="py-8 text-center text-xs text-zinc-500">
-                        Make your first move on the board to start.
-                      </p>
-                    ) : (
-                      <div className="space-y-0.5">
-                        {moveRows.map((row) => (
-                          <div
-                            key={row.moveNumber}
-                            className="font-mono-ui grid grid-cols-[2.5rem_1fr_3.2rem_1fr_3.2rem] items-center gap-x-2 rounded-md px-2.5 py-1.5 text-xs sm:text-[13px] odd:bg-white/[0.025]"
-                          >
-                            <span className="text-zinc-500">
-                              {row.moveNumber}.
-                            </span>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIsReplaying(false);
-                                setViewPly(row.white.ply);
-                              }}
-                              className={`rounded px-1.5 py-0.5 text-left transition-colors ${
-                                currentHighlightedPly === row.white.ply
-                                  ? "bg-white/[0.14] font-semibold text-white"
-                                  : "text-zinc-100 hover:bg-white/[0.06]"
-                              }`}
-                            >
-                              {row.white.san}
-                            </button>
-                            <span className="pr-2 text-right text-[11px] text-zinc-500 tabular-nums">
-                              {row.white.durationSec.toFixed(1)}s
-                            </span>
-
-                            {row.black ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!row.black) return;
-                                    setIsReplaying(false);
-                                    setViewPly(row.black.ply);
-                                  }}
-                                  className={`rounded px-1.5 py-0.5 text-left transition-colors ${
-                                    currentHighlightedPly === row.black.ply
-                                      ? "bg-white/[0.14] font-semibold text-white"
-                                      : "text-zinc-300 hover:bg-white/[0.06]"
-                                  }`}
-                                >
-                                  {row.black.san}
-                                </button>
-                                <span className="text-right text-[11px] text-zinc-500 tabular-nums">
-                                  {row.black.durationSec.toFixed(1)}s
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <span />
-                                <span />
-                              </>
-                            )}
-                          </div>
-                        ))}
-                        <div ref={movesEndRef} />
-                      </div>
-                    )}
-                  </div>
-
-                  {gameOverMessage && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#18181e] px-3.5 py-2.5">
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-white sm:text-[13px]">
-                          {gameOverMessage}
-                        </p>
-                        <p className="font-mono-ui text-[10px] text-zinc-400">
-                          {historyEntries.length} half-moves played
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleRematch}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold text-black transition-colors hover:bg-zinc-200"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>Play again</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleSwitchBot}
-                          className="rounded-lg border border-white/15 bg-[#222229] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white"
-                        >
-                          Switch Bot
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Bottom 5 Replay Controls */}
-              <div className="grid grid-cols-5 gap-2.5">
-                <button
-                  type="button"
-                  onClick={jumpToStart}
-                  disabled={
-                    historyEntries.length === 0 || currentHighlightedPly === 0
-                  }
-                  aria-label="Jump to start position"
-                  className="flex h-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#18181d] text-zinc-300 transition-colors hover:border-white/20 hover:bg-[#222229] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ChevronsLeft className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={stepBack}
-                  disabled={
-                    historyEntries.length === 0 || currentHighlightedPly === 0
-                  }
-                  aria-label="Previous move"
-                  className="flex h-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#18181d] text-zinc-300 transition-colors hover:border-white/20 hover:bg-[#222229] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleReplay}
-                  disabled={historyEntries.length === 0}
-                  aria-label={
-                    isReplaying ? "Pause replay" : "Play move replay"
-                  }
-                  className="flex h-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#18181d] text-zinc-200 transition-colors hover:border-white/20 hover:bg-[#222229] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {isReplaying ? (
-                    <Pause className="h-4 w-4" />
-                  ) : (
-                    <Play className="h-4 w-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={stepForward}
-                  disabled={isViewingLive}
-                  aria-label="Next move"
-                  className="flex h-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#18181d] text-zinc-300 transition-colors hover:border-white/20 hover:bg-[#222229] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={jumpToLive}
-                  disabled={isViewingLive}
-                  aria-label="Jump to latest live position"
-                  className="flex h-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[#18181d] text-zinc-300 transition-colors hover:border-white/20 hover:bg-[#222229] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ChevronsRight className="h-4 w-4" />
-                </button>
+              <div className={humanClockBoxClass("px-3 py-1 text-base")}>
+                {formatClock(humanClockMs)}
               </div>
             </div>
-          </div>
-        </div>
-      </main>
 
-      {/* Username Prompt Dialog */}
+            {/* Mobile Moves & Controls Card (< md) */}
+            <div className="flex w-full flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#141418]/95 shadow-xl md:hidden">
+              {playbackStrip}
+              <div className="max-h-48 overflow-y-auto px-2 py-2">
+                {moveListContent}
+              </div>
+              {inlineStatePills}
+              {actionRowNode}
+            </div>
+
+            {/* Desktop Lichess-Style Right Panel (md+) */}
+            <aside className="relative mt-6 hidden w-[310px] shrink-0 overflow-visible rounded-2xl border border-white/[0.1] bg-[#141418]/95 shadow-2xl md:flex md:flex-col lg:w-[338px]">
+              {/* Top: Bot Clock Box + Layered Pop-out Cutout Portrait */}
+              <div className="flex items-end justify-between gap-3 px-4 pt-4 pb-2.5">
+                <div className={botClockBoxClass("px-3.5 py-2 text-2xl lg:text-[2rem] leading-none")}>
+                  {formatClock(botClockMs)}
+                </div>
+
+                {/* Dark gray rounded border frame with transparent Hershey cutout rising above it */}
+                <div className="relative -mt-9 h-[78px] w-[88px] shrink-0 rounded-xl border border-white/15 bg-[#1f1f26] shadow-inner">
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[110px] items-end justify-center overflow-hidden rounded-b-[11px]">
+                    <img
+                      src={activeProfile.cutoutAvatarUrl}
+                      alt={activeProfile.name}
+                      className="h-[106px] w-[106px] max-w-none object-contain object-bottom drop-shadow-[0_6px_12px_rgba(0,0,0,0.45)]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Bot Name + Blended Rating */}
+              <div className="flex items-center justify-between gap-2 px-4 pb-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      botStatus === "loading" || botStatus === "thinking"
+                        ? "animate-pulse bg-emerald-400"
+                        : "bg-zinc-500"
+                    }`}
+                  />
+                  <span className="truncate text-sm font-semibold text-white">
+                    {activeProfile.name}
+                  </span>
+                  {(botStatus === "loading" || botStatus === "thinking") && (
+                    <span className="font-mono-ui shrink-0 text-[10px] text-zinc-400">
+                      · {botStatus === "loading" ? "loading" : "thinking"}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono-ui shrink-0 text-sm text-zinc-400 tabular-nums">
+                  {activeProfile.rating}
+                </span>
+              </div>
+
+              {/* 6-Button Playback Strip */}
+              {playbackStrip}
+
+              {/* Clean Move List */}
+              <div className="h-[176px] overflow-y-auto px-2 py-1.5 lg:h-[200px]">
+                {moveListContent}
+              </div>
+              {inlineStatePills}
+
+              {/* Match Actions / Game Over Footer */}
+              {actionRowNode}
+
+              {/* Bottom: Player Username (no rating) + Player Clock Box */}
+              <div className="space-y-2.5 border-t border-white/[0.07] px-4 py-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-400" />
+                    <button
+                      type="button"
+                      onClick={handleOpenEditUsername}
+                      title="Click to edit username"
+                      className="truncate text-sm font-semibold text-white transition-colors hover:text-zinc-300"
+                    >
+                      {username ?? "You"}
+                    </button>
+                  </div>
+                  {botError && (
+                    <span
+                      title={botError}
+                      className="max-w-[140px] truncate text-[11px] text-red-400"
+                    >
+                      {botError}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center">
+                  <div className={humanClockBoxClass("px-3.5 py-2 text-2xl lg:text-[2rem] leading-none")}>
+                    {formatClock(humanClockMs)}
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </main>
+      )}
+
+      {/* Username Prompt / Edit Dialog */}
       {showUsernamePrompt && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -2215,7 +2332,9 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
             className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#141418] p-5 shadow-2xl"
           >
             <p className="font-mono-ui text-xs font-semibold tracking-wider text-white uppercase">
-              BEFORE STARTING, TYPE IN YOUR USERNAME:
+              {usernamePromptMode === "edit"
+                ? "UPDATE YOUR USERNAME:"
+                : "BEFORE STARTING, TYPE IN YOUR USERNAME:"}
             </p>
             <div className="mt-3">
               <input
@@ -2247,7 +2366,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
               type="submit"
               className="font-mono-ui mt-4 w-full rounded-xl bg-white py-2.5 text-xs font-semibold tracking-wider text-black uppercase transition-colors hover:bg-zinc-200"
             >
-              START GAME
+              {usernamePromptMode === "edit" ? "SAVE USERNAME" : "START GAME"}
             </button>
             <button
               type="button"
@@ -2261,18 +2380,23 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
       )}
 
       {/* Floating Dragged Piece */}
-      {dragPiece && dragPiece.active && (
+      {activeDrag && (
         <div
+          ref={dragGhostRef}
           style={{
-            left: dragPiece.clientX,
-            top: dragPiece.clientY,
+            left: 0,
+            top: 0,
+            width: activeDrag.squareSize,
+            height: activeDrag.squareSize,
+            transform: `translate3d(${activeDrag.initialX}px, ${activeDrag.initialY}px, 0) translate(-50%, -50%)`,
+            willChange: "transform",
           }}
-          className="pointer-events-none fixed z-[110] h-16 w-16 -translate-x-1/2 -translate-y-1/2 sm:h-[4.25rem] sm:w-[4.25rem]"
+          className="pointer-events-none fixed z-[110] flex items-center justify-center"
         >
           <ChessPieceIcon
-            type={dragPiece.piece.type}
-            color={dragPiece.piece.color}
-            className="h-full w-full drop-shadow-[0_8px_16px_rgba(0,0,0,0.65)]"
+            type={activeDrag.piece.type}
+            color={activeDrag.piece.color}
+            className="h-[92%] w-[92%] drop-shadow-[0_8px_16px_rgba(0,0,0,0.65)]"
           />
         </div>
       )}

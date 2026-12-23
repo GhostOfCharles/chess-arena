@@ -1,5 +1,7 @@
 export type ChessBotId = "hershey-800" | "scholar-1300" | "trickster-1700";
 
+export type ChessBotAccent = "emerald" | "amber" | "purple";
+
 export type TrapBookMode = "off" | "white" | "black" | "both";
 
 export interface ChessBotRecord {
@@ -18,6 +20,8 @@ export interface ChessBotProfile {
   readonly record: ChessBotRecord;
   readonly description: string;
   readonly avatarUrl: string;
+  readonly cutoutAvatarUrl: string;
+  readonly accent: ChessBotAccent;
   readonly temperature: number;
   readonly safe: boolean;
   readonly trapBook: TrapBookMode;
@@ -57,6 +61,8 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     description:
       "Trained on Chess.com games, perfect for casual play.",
     avatarUrl: "/avatars/hershey.webp",
+    cutoutAvatarUrl: "/avatars/bg-removed/hershey.png",
+    accent: "emerald",
     temperature: 0.8,
     safe: false,
     trapBook: "off",
@@ -75,6 +81,8 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     description:
       "Trained on Chess.com games, much more tactical and harder to beat.",
     avatarUrl: "/avatars/scholar-hershey.webp",
+    cutoutAvatarUrl: "/avatars/bg-removed/scholar-hershey.png",
+    accent: "amber",
     temperature: 0.3,
     safe: false,
     trapBook: "off",
@@ -94,6 +102,8 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     description:
       "Trained on Chess.com games and fine-tuned to be aggressive, watch out for tricks.",
     avatarUrl: "/avatars/trickster-hershey.webp",
+    cutoutAvatarUrl: "/avatars/bg-removed/trickster-hershey.png",
+    accent: "purple",
     temperature: 0.2,
     safe: true,
     trapBook: "both",
