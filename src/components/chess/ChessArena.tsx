@@ -714,6 +714,10 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
           remainingDelay = computeThinkWaitMs(plan, elapsedMs);
         }
 
+        if (selectedBotIdRef.current === "prime-hershey") {
+          remainingDelay = Math.max(0, Math.round(remainingDelay * 0.7));
+        }
+
         window.setTimeout(() => {
           if (
             capturedSession !== gameSessionRef.current ||

@@ -47,7 +47,7 @@ const TEMPERATURE = 0.5;
 const CANDIDATE_COUNT = 8;
 const MIN_CAND_PROB = 0.02;
 const STYLE_EPS = 1e-4;
-const BASE_MCTS_NODES = 100;
+const BASE_MCTS_NODES = 70;
 const CPUCT = 1.745;
 const FPU_REDUCTION = 0.33;
 
