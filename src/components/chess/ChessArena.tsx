@@ -96,18 +96,18 @@ const BOT_ACCENT_STYLES: Record<
 > = {
   emerald: {
     selectedCard:
-      "border-emerald-400/80 bg-[#1a1f1e] ring-1 ring-emerald-400/30 shadow-[0_0_28px_rgba(52,211,153,0.14)]",
-    pill: "bg-emerald-500/15 text-emerald-300 border border-emerald-400/20",
+      "border-white/80 bg-[#1c1c21] ring-1 ring-white/30 shadow-[0_0_28px_rgba(255,255,255,0.14)]",
+    pill: "text-zinc-400",
   },
   amber: {
     selectedCard:
-      "border-amber-400/80 bg-[#1f1c16] ring-1 ring-amber-400/30 shadow-[0_0_28px_rgba(251,191,36,0.14)]",
-    pill: "bg-amber-500/15 text-amber-300 border border-amber-400/20",
+      "border-white/80 bg-[#1c1c21] ring-1 ring-white/30 shadow-[0_0_28px_rgba(255,255,255,0.14)]",
+    pill: "text-zinc-400",
   },
   purple: {
     selectedCard:
-      "border-purple-400/80 bg-[#1d1822] ring-1 ring-purple-400/30 shadow-[0_0_28px_rgba(192,132,252,0.14)]",
-    pill: "bg-purple-500/15 text-purple-300 border border-purple-400/20",
+      "border-white/80 bg-[#1c1c21] ring-1 ring-white/30 shadow-[0_0_28px_rgba(255,255,255,0.14)]",
+    pill: "text-zinc-400",
   },
 };
 
@@ -258,6 +258,10 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     useState<PendingPromotion | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
 
+  const [arrows, setArrows] = useState<{ from: Square; to: Square }[]>([]);
+  const arrowStartRef = useRef<Square | null>(null);
+  const arrowAnchorRef = useRef<Square | null>(null);
+
   const [botStatus, setBotStatus] = useState<BotStatus>("idle");
   const [botError, setBotError] = useState<string | null>(null);
   const [whiteEval, setWhiteEval] = useState<number>(0);
@@ -286,7 +290,8 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   );
 
   const boardRef = useRef<HTMLDivElement>(null);
-  const movesEndRef = useRef<HTMLDivElement>(null);
+  const mobileMovesRef = useRef<HTMLDivElement>(null);
+  const desktopMovesRef = useRef<HTMLDivElement>(null);
   const suppressNextClickRef = useRef(false);
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -468,10 +473,9 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
   useEffect(() => {
     if (isViewingLive) {
-      movesEndRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest",
-      });
+      for (const list of [mobileMovesRef.current, desktopMovesRef.current]) {
+        list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
+      }
     }
   }, [historyEntries.length, isViewingLive]);
 
@@ -1118,6 +1122,36 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     []
   );
 
+  // Right-drag, or right-click two squares, to draw an arrow. Left press clears.
+  const handleArrowPointerDown = (e: React.PointerEvent) => {
+    if (e.button === 2) {
+      arrowStartRef.current = getSquareFromPoint(e.clientX, e.clientY);
+    } else if (e.button === 0) {
+      arrowAnchorRef.current = null;
+      setArrows([]);
+    }
+  };
+
+  const handleArrowPointerUp = (e: React.PointerEvent) => {
+    const start = arrowStartRef.current;
+    if (e.button !== 2 || !start) return;
+    arrowStartRef.current = null;
+    const end = getSquareFromPoint(e.clientX, e.clientY);
+    if (!end) return;
+
+    const from = end !== start ? start : arrowAnchorRef.current;
+    if (!from || from === end) {
+      arrowAnchorRef.current = from ? null : end;
+      return;
+    }
+    arrowAnchorRef.current = null;
+    setArrows((prev) => {
+      const rest = prev.filter((a) => a.from !== from || a.to !== end);
+      // Drawing the same arrow again removes it
+      return rest.length < prev.length ? rest : [...prev, { from, to: end }];
+    });
+  };
+
   useEffect(() => {
     attemptMoveRef.current = attemptMove;
     attemptPremoveRef.current = attemptPremove;
@@ -1385,6 +1419,8 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     setPreMoves([]);
     setPendingPromotion(null);
     setActiveDrag(null);
+    setArrows([]);
+    arrowAnchorRef.current = null;
     setBotError(null);
     setBotStatus("idle");
     setWhiteEval(0);
@@ -1702,7 +1738,6 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
               )}
             </div>
           ))}
-          <div ref={movesEndRef} />
         </div>
       )}
     </>
@@ -1899,7 +1934,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                   </p>
 
                   <span
-                    className={`font-mono-ui mt-2 rounded-md px-2.5 py-0.5 text-[11px] font-medium ${accentStyle.pill}`}
+                    className={`font-mono-ui mt-2 rounded-md px-2.5 py-0.5 text-[13px] font-semibold ${accentStyle.pill}`}
                   >
                     {profile.tagline}
                   </span>
@@ -1909,9 +1944,11 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                   </p>
 
                   <div className="mt-auto flex w-full flex-col gap-1.5 pt-5">
-                    <div className="font-mono-ui flex w-full items-center justify-between text-[11px] tabular-nums">
+                    <div className="font-mono-ui grid w-full grid-cols-[1fr_auto_1fr_auto_1fr] text-center text-[11px] tabular-nums">
                       <span className="text-emerald-400">W {wins}</span>
+                      <span className="text-zinc-600">/</span>
                       <span className="text-zinc-400">D {draws}</span>
+                      <span className="text-zinc-600">/</span>
                       <span className="text-rose-400">L {losses}</span>
                     </div>
                     <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-white/10">
@@ -2005,11 +2042,13 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                       {activeProfile.rating}
                     </span>
                   </div>
-                  {(botStatus === "loading" || botStatus === "thinking") && (
-                    <p className="font-mono-ui text-[10px] text-zinc-400">
-                      {botStatus === "loading" ? "loading..." : "thinking..."}
-                    </p>
-                  )}
+                  <p
+                    className={`font-mono-ui text-[10px] text-zinc-400 ${
+                      botStatus === "loading" || botStatus === "thinking" ? "" : "invisible"
+                    }`}
+                  >
+                    {botStatus === "loading" ? "loading..." : "thinking..."}
+                  </p>
                 </div>
               </div>
               <div className={botClockBoxClass("px-3 py-1 text-base")}>
@@ -2040,6 +2079,8 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
               <div
                 ref={boardRef}
+                onPointerDownCapture={handleArrowPointerDown}
+                onPointerUp={handleArrowPointerUp}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   clearQueuedPremoves();
@@ -2052,6 +2093,37 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                   draggable={false}
                   className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover"
                 />
+
+                {/* Right-click arrows (behind pieces) */}
+                <svg
+                  viewBox="0 0 8 8"
+                  className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+                >
+                  {arrows.map(({ from, to }) => {
+                    const center = (sq: Square) => {
+                      const col = FILES.join("").indexOf(sq[0]);
+                      const row = RANKS.join("").indexOf(sq[1]);
+                      return {
+                        x: (isBoardFlipped ? 7 - col : col) + 0.5,
+                        y: (isBoardFlipped ? 7 - row : row) + 0.5,
+                      };
+                    };
+                    const a = center(from);
+                    const b = center(to);
+                    const length = Math.hypot(b.x - a.x, b.y - a.y);
+                    const angle =
+                      (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+                    return (
+                      <path
+                        key={`${from}${to}`}
+                        d={`M0.15 -0.09H${length - 0.45}V-0.26L${length} 0L${length - 0.45} 0.26V0.09H0.15Z`}
+                        transform={`translate(${a.x} ${a.y}) rotate(${angle})`}
+                        fill="white"
+                        opacity={0.45}
+                      />
+                    );
+                  })}
+                </svg>
 
                 <div className="relative z-10 grid h-full w-full grid-cols-8 grid-rows-8">
                   {(isBoardFlipped ? [...RANKS].reverse() : RANKS).map(
@@ -2120,7 +2192,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                                     isViewingLive &&
                                     !isGameOver &&
                                     piece.color === playerColor
-                                      ? "cursor-grab active:cursor-grabbing"
+                                      ? "touch-none cursor-grab active:cursor-grabbing"
                                       : "cursor-default"
                                   }`}
                                 >
@@ -2133,7 +2205,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
                               {isTarget && !piece && (
                                 <span
-                                  className={`pointer-events-none h-[32%] w-[32%] rounded-full ${
+                                  className={`pointer-events-none h-[22%] w-[22%] rounded-full ${
                                     isPremoveMode
                                       ? "bg-rose-400/65"
                                       : "bg-white/35"
@@ -2220,7 +2292,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
             {/* Mobile Moves & Controls Card (< md) */}
             <div className="flex w-full flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#141418]/95 shadow-xl md:hidden">
               {playbackStrip}
-              <div className="max-h-48 overflow-y-auto px-2 py-2">
+              <div ref={mobileMovesRef} className="h-32 overflow-y-auto overscroll-contain px-2 py-2">
                 {moveListContent}
               </div>
               {inlineStatePills}
@@ -2275,7 +2347,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
               {playbackStrip}
 
               {/* Clean Move List */}
-              <div className="h-[176px] overflow-y-auto px-2 py-1.5 lg:h-[200px]">
+              <div ref={desktopMovesRef} className="h-[176px] overflow-y-auto px-2 py-1.5 lg:h-[200px]">
                 {moveListContent}
               </div>
               {inlineStatePills}
@@ -2393,11 +2465,19 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
           }}
           className="pointer-events-none fixed z-[110] flex items-center justify-center"
         >
-          <ChessPieceIcon
-            type={activeDrag.piece.type}
-            color={activeDrag.piece.color}
-            className="h-[92%] w-[92%] drop-shadow-[0_8px_16px_rgba(0,0,0,0.65)]"
-          />
+          {/* The piece PNGs are translucent, so layer copies to look solid while dragged */}
+          {[0, 1, 2, 3].map((layer) => (
+            <ChessPieceIcon
+              key={layer}
+              type={activeDrag.piece.type}
+              color={activeDrag.piece.color}
+              className={`absolute h-[92%] w-[92%] ${
+                layer === 0
+                  ? "drop-shadow-[0_8px_16px_rgba(0,0,0,0.65)]"
+                  : "!filter-none"
+              }`}
+            />
+          ))}
         </div>
       )}
     </div>
