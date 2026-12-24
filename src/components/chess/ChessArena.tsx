@@ -121,7 +121,8 @@ function isValidBotId(value: string | null): value is ChessBotId {
     value === "hershey-800" ||
     value === "scholar-1300" ||
     value === "trickster-1700" ||
-    value === "prime-hershey"
+    value === "prime-hershey" ||
+    value === "martian-hershey"
   );
 }
 
@@ -1907,12 +1908,12 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
       {!hasStartedMatch ? (
         /* STAGE 1: Full-Page Opponent Catalog */
-        <main className="mx-auto flex w-full max-w-[1280px] flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
+        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
           <p className="font-mono-ui mb-7 text-xs tracking-[0.22em] text-zinc-400 uppercase sm:mb-9">
             Choose Your Opponent
           </p>
 
-          <div className="grid w-full grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid w-full grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
             {CHESS_BOT_PROFILES.map((profile) => {
               const isPicked = previewBotId === profile.id;
               const accentStyle = BOT_ACCENT_STYLES[profile.accent];

@@ -2,11 +2,12 @@ export type ChessBotId =
   | "hershey-800"
   | "scholar-1300"
   | "trickster-1700"
-  | "prime-hershey";
+  | "prime-hershey"
+  | "martian-hershey";
 
 export type ChessBotAccent = "emerald" | "amber" | "purple" | "cyan";
 
-export type ChessBotEngineType = "standard" | "prime-hershey";
+export type ChessBotEngineType = "standard" | "prime-hershey" | "martian-hershey";
 
 export type TrapBookMode = "off" | "white" | "black" | "both";
 
@@ -152,6 +153,32 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
       process.env.NEXT_PUBLIC_CHESS_PRIME_BOOK_URL?.trim() ||
       "/models/prime-hershey-book.json",
     fallbackBookUrl: deriveSupabaseChessModelUrl("chess-prime", "prime-hershey-book.json"),
+  },
+  {
+    id: "martian-hershey",
+    name: "Martian Hershey",
+    rating: 1900,
+    displayName: "Martian Hershey (1900)",
+    tagline: "Expert",
+    gamesTrained: "50k",
+    record: { wins: 0, draws: 0, losses: 0 },
+    description:
+      "Fine-tuned from Witty Alien's games with his aggressive opening book and sharp tactical style.",
+    avatarUrl: "/avatars/martian-hershey.webp",
+    cutoutAvatarUrl: "/avatars/bg-removed/martian-hershey.png",
+    accent: "emerald",
+    temperature: 0.0,
+    safe: false,
+    trapBook: "off",
+    engineType: "martian-hershey",
+    modelUrl:
+      process.env.NEXT_PUBLIC_CHESS_MARTIAN_MODEL_URL?.trim() ||
+      "/models/martian-hershey.onnx",
+    fallbackModelUrl: deriveSupabaseChessModelUrl("chess-martian", "martian-hershey.onnx"),
+    bookUrl:
+      process.env.NEXT_PUBLIC_CHESS_MARTIAN_BOOK_URL?.trim() ||
+      "/models/martian-hershey-book.bin",
+    fallbackBookUrl: deriveSupabaseChessModelUrl("chess-martian", "martian-hershey-book.bin"),
   },
 ];
 

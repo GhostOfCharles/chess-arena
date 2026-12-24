@@ -23,6 +23,10 @@ import {
   type PrimeHersheySessions,
   selectPrimeHersheyMove,
 } from "./primeHershey";
+import {
+  type MartianHersheyAssets,
+  selectMartianHersheyMove,
+} from "./martianHershey";
 
 export type WorkerRequest =
   | { type: "preload"; botId?: ChessBotId }
@@ -47,6 +51,7 @@ export type WorkerResponse =
 
 const sessionPromises = new Map<ChessBotId, Promise<ort.InferenceSession>>();
 let primeHersheySessionsPromise: Promise<PrimeHersheySessions> | null = null;
+let martianHersheyAssetsPromise: Promise<MartianHersheyAssets> | null = null;
 let wasmConfigured = false;
 
 function ensureWasmConfigured(origin: string): void {
@@ -140,6 +145,68 @@ async function getPrimeHersheySessions(): Promise<PrimeHersheySessions> {
   return primeHersheySessionsPromise;
 }
 
+async function fetchOptionalBuffer(urls: string[]): Promise<Uint8Array | null> {
+  for (const url of urls) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      return new Uint8Array(await res.arrayBuffer());
+    } catch {
+      // Try next fallback URL
+    }
+  }
+  return null;
+}
+
+async function getMartianHersheyAssets(): Promise<MartianHersheyAssets> {
+  if (martianHersheyAssetsPromise) {
+    return martianHersheyAssetsPromise;
+  }
+
+  self.postMessage({ type: "status", status: "loading" } satisfies WorkerResponse);
+  const origin = self.location.origin;
+  ensureWasmConfigured(origin);
+
+  const profile = getChessBotProfile("martian-hershey");
+  const modelUrls = [resolveAssetUrl(profile.modelUrl, origin)];
+  if (profile.fallbackModelUrl && !modelUrls.includes(profile.fallbackModelUrl)) {
+    modelUrls.push(profile.fallbackModelUrl);
+  }
+
+  const bookUrls = [
+    resolveAssetUrl(
+      profile.bookUrl ?? "/models/martian-hershey-book.bin",
+      origin
+    ),
+  ];
+  if (profile.fallbackBookUrl && !bookUrls.includes(profile.fallbackBookUrl)) {
+    bookUrls.push(profile.fallbackBookUrl);
+  }
+
+  martianHersheyAssetsPromise = (async () => {
+    const [modelBuf, bookBuf] = await Promise.all([
+      fetchModelBuffer(modelUrls),
+      fetchOptionalBuffer(bookUrls),
+    ]);
+
+    const session = await ort.InferenceSession.create(
+      new Uint8Array(modelBuf),
+      { executionProviders: ["wasm"] }
+    );
+
+    self.postMessage({ type: "status", status: "ready" } satisfies WorkerResponse);
+    return {
+      session,
+      book: bookBuf,
+    };
+  })().catch((err) => {
+    martianHersheyAssetsPromise = null;
+    throw err;
+  });
+
+  return martianHersheyAssetsPromise;
+}
+
 function resolveAssetUrl(urlOrPath: string, origin: string): string {
   if (/^https?:\/\//i.test(urlOrPath)) {
     return urlOrPath;
@@ -213,6 +280,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const profile = getChessBotProfile(botId);
       if (profile.engineType === "prime-hershey") {
         await getPrimeHersheySessions();
+      } else if (profile.engineType === "martian-hershey") {
+        await getMartianHersheyAssets();
       } else {
         await getSession(botId);
       }
@@ -220,6 +289,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       sessionPromises.delete(botId);
       if (botId === "prime-hershey") {
         primeHersheySessionsPromise = null;
+      } else if (botId === "martian-hershey") {
+        martianHersheyAssetsPromise = null;
       }
       self.postMessage({
         type: "error",
@@ -241,6 +312,27 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         } satisfies WorkerResponse);
         const result = await selectPrimeHersheyMove(
           sessions,
+          msg.fen,
+          msg.moveHistory
+        );
+        self.postMessage({
+          type: "move",
+          requestId: msg.requestId,
+          uci: result.uci,
+          san: result.san,
+          value: result.value,
+        } satisfies WorkerResponse);
+        return;
+      }
+
+      if (profile.engineType === "martian-hershey") {
+        const assets = await getMartianHersheyAssets();
+        self.postMessage({
+          type: "status",
+          status: "thinking",
+        } satisfies WorkerResponse);
+        const result = await selectMartianHersheyMove(
+          assets,
           msg.fen,
           msg.moveHistory
         );
