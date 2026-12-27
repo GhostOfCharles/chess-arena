@@ -92,7 +92,7 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     gamesTrained: "Maia 1200",
     record: { wins: 0, draws: 0, losses: 0 },
     description:
-      "Every 8 to 10 moves Santa drops a gift that blows up your most advanced piece.",
+      "HOHOHO, MERRY CHRISTMAS!.",
     avatarUrl: "/avatars/santa-hershey.webp",
     cutoutAvatarUrl: "/avatars/bg-removed/santa-hershey.png",
     accent: "emerald",
