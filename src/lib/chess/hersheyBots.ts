@@ -1031,12 +1031,14 @@ function buildHistory(
         valid = false;
         break;
       }
-      const moved = replay.move({
-        from: uci.slice(0, 2),
-        to: uci.slice(2, 4),
-        promotion: uci.length > 4 ? uci[4] : undefined,
-      });
-      if (!moved) {
+      try {
+        replay.move({
+          from: uci.slice(0, 2),
+          to: uci.slice(2, 4),
+          promotion: uci.length > 4 ? uci[4] : undefined,
+        });
+      } catch {
+        // Santa's gift changes the board, so later moves may not replay.
         valid = false;
         break;
       }
@@ -1204,5 +1206,43 @@ export async function selectMartianHersheyMove(
     san: chosen.san,
     value: rootValue,
     clear: isClearChoice(root.children.map((c) => c.visits), best.visits),
+  };
+}
+
+// ----- Santa Hershey (Maia 1200, one-node policy) -----
+
+export async function selectSantaMove(
+  session: ort.InferenceSession,
+  fen: string,
+  moveHistory: readonly string[] | undefined,
+  temperature: number
+): Promise<MartianHersheyMoveResult> {
+  const chess = new Chess(fen);
+  const legalMoves = chess.moves({ verbose: true });
+  const { snapshots, startedFromStartpos } = buildHistory(fen, moveHistory);
+  const parts = fen.split(" ");
+
+  const planes = encodeLc0Planes(
+    snapshots,
+    chess.turn(),
+    parts[2] ?? "-",
+    Number(parts[4] ?? 0),
+    !startedFromStartpos && snapshots.length === 1
+  );
+  const { priors, value } = await evaluateNet(session, planes, legalMoves, chess.turn() === "b");
+
+  const weights = legalMoves.map((m) =>
+    Math.pow(priors.get(moveToUci(m)) ?? 0, 1 / Math.max(0.05, temperature))
+  );
+  let roll = Math.random() * weights.reduce((a, b) => a + b, 0);
+  let index = weights.findIndex((w) => (roll -= w) <= 0);
+  if (index < 0) index = 0;
+
+  const move = legalMoves[index];
+  return {
+    uci: moveToUci(move),
+    san: move.san,
+    value,
+    clear: isClearChoice(weights, weights[index]),
   };
 }

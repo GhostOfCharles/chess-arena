@@ -5,6 +5,8 @@ export type ChessSoundCue =
   | "castle"
   | "game-end"
   | "game-start"
+  | "gift-explosion"
+  | "gift-jingle"
   | "illegal"
   | "move-check"
   | "move-opponent"
@@ -18,6 +20,8 @@ const SOUND_CUES: readonly ChessSoundCue[] = [
   "castle",
   "game-end",
   "game-start",
+  "gift-explosion",
+  "gift-jingle",
   "illegal",
   "move-check",
   "move-opponent",

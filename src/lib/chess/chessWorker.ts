@@ -25,6 +25,7 @@ import {
   type PrimeHersheySessions,
   selectMartianHersheyMove,
   selectPrimeHersheyMove,
+  selectSantaMove,
 } from "./hersheyBots";
 
 export type WorkerRequest =
@@ -315,6 +316,29 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           sessions,
           msg.fen,
           msg.moveHistory
+        );
+        self.postMessage({
+          type: "move",
+          requestId: msg.requestId,
+          uci: result.uci,
+          san: result.san,
+          value: result.value,
+          clear: result.clear,
+        } satisfies WorkerResponse);
+        return;
+      }
+
+      if (profile.engineType === "santa") {
+        const session = await getSession(botId);
+        self.postMessage({
+          type: "status",
+          status: "thinking",
+        } satisfies WorkerResponse);
+        const result = await selectSantaMove(
+          session,
+          msg.fen,
+          msg.moveHistory,
+          profile.temperature
         );
         self.postMessage({
           type: "move",

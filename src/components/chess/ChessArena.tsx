@@ -25,6 +25,14 @@ import {
   type ChessBotId,
   getChessBotProfile,
 } from "@/lib/chess/config";
+import { nextGiftInterval, pickSantaGift, type SantaGift } from "@/lib/chess/santa";
+import {
+  preloadSantaGift,
+  SANTA_GIFT_LEAD_MS,
+  SANTA_GIFT_MS,
+  SantaGiftOverlay,
+  type SantaGiftPhase,
+} from "./SantaGift";
 import type { WorkerRequest, WorkerResponse } from "@/lib/chess/chessWorker";
 import {
   computeThinkWaitMs,
@@ -71,6 +79,8 @@ interface MoveHistoryEntry {
   color: Color;
   durationSec: number;
   whiteEval: number;
+  /** Piece Santa's gift removed right after this move. */
+  gift?: { square: Square; piece: PieceSymbol };
 }
 
 interface MoveRow {
@@ -118,12 +128,16 @@ const BOT_ACCENT_STYLES: Record<
 function isValidBotId(value: string | null): value is ChessBotId {
   return (
     value === "hershey-800" ||
+    value === "santa-hershey" ||
     value === "scholar-1300" ||
     value === "trickster-1700" ||
     value === "prime-hershey" ||
     value === "martian-hershey"
   );
 }
+
+const pgnMove = ({ san, gift }: MoveHistoryEntry) =>
+  gift ? `${san} {Santa's gift removes ${gift.piece.toUpperCase()}${gift.square}}` : san;
 
 function buildPgnFromHistory(entries: MoveHistoryEntry[]): string {
   const parts: string[] = [];
@@ -132,7 +146,7 @@ function buildPgnFromHistory(entries: MoveHistoryEntry[]): string {
     const white = entries[i];
     const black = entries[i + 1];
     parts.push(
-      black ? `${moveNum}. ${white.san} ${black.san}` : `${moveNum}. ${white.san}`
+      black ? `${moveNum}. ${pgnMove(white)} ${pgnMove(black)}` : `${moveNum}. ${pgnMove(white)}`
     );
   }
   return parts.join(" ");
@@ -310,6 +324,12 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
   const workerRef = useRef<Worker | null>(null);
   const soundRef = useRef<ChessSoundPlayer | null>(null);
+  const [santaGift, setSantaGift] = useState<{
+    square: Square;
+    phase: SantaGiftPhase;
+  } | null>(null);
+  const giftActiveRef = useRef(false);
+  const santaMovesLeftRef = useRef(nextGiftInterval());
   const gameSessionRef = useRef(0);
   const gameUuidRef = useRef<string>(generateGameUuid());
   const gameCompletedRef = useRef(false);
@@ -535,7 +555,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
       const dt = Math.max(0, now - lastClockTickRef.current);
       lastClockTickRef.current = now;
 
-      if (timeoutWinnerRef.current || resignedRef.current) return;
+      if (timeoutWinnerRef.current || resignedRef.current || giftActiveRef.current) return;
 
       const turn: Color = liveFenRef.current.split(" ")[1] === "b" ? "b" : "w";
       if (turn === "w") {
@@ -622,6 +642,74 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     preMovesRef.current = nextQueue;
     setPreMoves(nextQueue);
   }, []);
+
+  /** Highlight, drop, explode, then hand the turn back through `done`. */
+  const playSantaGift = useCallback(
+    (gift: SantaGift, session: number, done: () => void) => {
+      const step = (ms: number, next: () => void) => {
+        window.setTimeout(() => {
+          // A rematch resets everything itself; resigning only needs a cleanup.
+          if (session !== gameSessionRef.current) return;
+          if (resignedRef.current) {
+            giftActiveRef.current = false;
+            setSantaGift(null);
+            return;
+          }
+          next();
+        }, ms);
+      };
+      const show = (phase: SantaGiftPhase) => setSantaGift({ square: gift.square, phase });
+
+      giftActiveRef.current = true;
+      botThinkingRef.current = true; // blocks player moves until the gift is done
+      dragCleanupRef.current?.();
+      setActiveDrag(null);
+      setSelectedSquare(null);
+      setPendingPromotion((prev) => (prev?.isPremove ? null : prev));
+      setViewPly(null);
+      setIsReplaying(false);
+
+      step(SANTA_GIFT_LEAD_MS, () => {
+        show("highlight");
+        soundRef.current?.play("gift-jingle");
+      });
+
+      step(SANTA_GIFT_LEAD_MS + SANTA_GIFT_MS.highlight, () => {
+        show("fall");
+        step(SANTA_GIFT_MS.fall, () => {
+          const entries = historyRef.current;
+          const updated = [
+            ...entries.slice(0, -1),
+            {
+              ...entries[entries.length - 1],
+              fen: gift.fen,
+              gift: { square: gift.square, piece: gift.piece },
+            },
+          ];
+          liveFenRef.current = gift.fen;
+          historyRef.current = updated;
+          setFen(gift.fen);
+          setHistoryEntries(updated);
+          show("impact");
+          soundRef.current?.play("gift-explosion");
+
+          step(SANTA_GIFT_MS.impact, () => {
+            setSantaGift(null);
+            giftActiveRef.current = false;
+            botThinkingRef.current = false;
+            turnStartedAtRef.current = performance.now();
+            lastClockTickRef.current = performance.now();
+            done();
+          });
+        });
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (getChessBotProfile(selectedBotId).engineType === "santa") preloadSantaGift();
+  }, [selectedBotId]);
 
   const requestBotMove = useCallback(
     (boardAfterWhiteFen: string) => {
@@ -769,14 +857,15 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
           soundRef.current?.playForMove(executed, nextBoard, true);
 
+          const runQueuedPremove = (board: Chess) => {
           const queued = preMovesRef.current;
           if (
             queued.length > 0 &&
-            !nextBoard.isGameOver() &&
+            !board.isGameOver() &&
             timeoutWinnerRef.current === null &&
             !resignedRef.current
           ) {
-            const consumed = validateAndConsumePremove(nextBoard, queued);
+            const consumed = validateAndConsumePremove(board, queued);
             if (consumed) {
               window.setTimeout(() => {
                 if (
@@ -830,6 +919,26 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
               setPendingPromotion((prev) => (prev?.isPremove ? null : prev));
             }
           }
+          };
+
+          let gift: SantaGift | null = null;
+          if (
+            getChessBotProfile(selectedBotIdRef.current).engineType === "santa" &&
+            !nextBoard.isGameOver() &&
+            --santaMovesLeftRef.current <= 0
+          ) {
+            santaMovesLeftRef.current = nextGiftInterval();
+            gift = pickSantaGift(nextFen, botColor);
+          }
+
+          if (gift) {
+            const { fen: giftFen } = gift;
+            playSantaGift(gift, capturedSession, () =>
+              runQueuedPremove(new Chess(giftFen))
+            );
+          } else {
+            runQueuedPremove(nextBoard);
+          }
         }, remainingDelay);
       };
 
@@ -846,7 +955,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
         moveHistory,
       } satisfies WorkerRequest);
     },
-    [syncPreMoves]
+    [playSantaGift, syncPreMoves]
   );
 
   const commitPlayerMove = useCallback(
@@ -1343,6 +1452,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
           fen: m.fen,
           durationSec: m.durationSec,
           whiteEval: m.whiteEval,
+          gift: m.gift,
         })),
         move_count: moves.length,
         final_fen: liveFenRef.current,
@@ -1369,7 +1479,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   useEffect(() => {
     if (historyEntries.length === 0) return;
     syncGameSnapshot(isGameOver ? "completed" : "in_progress");
-  }, [historyEntries.length, isGameOver, syncGameSnapshot]);
+  }, [historyEntries, isGameOver, syncGameSnapshot]);
 
   useEffect(() => {
     const handleBeforeUnload = () => {
@@ -1394,6 +1504,9 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     gameUuidRef.current = generateGameUuid();
     gameCompletedRef.current = false;
     botThinkingRef.current = false;
+    giftActiveRef.current = false;
+    santaMovesLeftRef.current = nextGiftInterval();
+    setSantaGift(null);
     liveFenRef.current = INITIAL_FEN;
     historyRef.current = [];
     preMovesRef.current = [];
@@ -1717,6 +1830,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                 }`}
               >
                 {row.white.san}
+                {row.white.gift && " 🎁"}
               </button>
               {row.black ? (
                 <button
@@ -1733,6 +1847,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                   }`}
                 >
                   {row.black.san}
+                  {row.black.gift && " 🎁"}
                 </button>
               ) : (
                 <span />
@@ -1898,7 +2013,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
             Choose Your Opponent
           </p>
 
-          <div className="grid w-full grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+          <div className="grid w-full grid-cols-1 gap-5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
             {CHESS_BOT_PROFILES.map((profile) => {
               const isPicked = previewBotId === profile.id;
               const accentStyle = BOT_ACCENT_STYLES[profile.accent];
@@ -2125,6 +2240,10 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
                     );
                   })}
                 </svg>
+
+                {santaGift && isViewingLive && (
+                  <SantaGiftOverlay {...santaGift} flipped={isBoardFlipped} />
+                )}
 
                 <div className="relative z-10 grid h-full w-full grid-cols-8 grid-rows-8">
                   {(isBoardFlipped ? [...RANKS].reverse() : RANKS).map(

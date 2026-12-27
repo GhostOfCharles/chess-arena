@@ -75,6 +75,12 @@ const MODELS = [
     objectName: "trickster-hershey.onnx",
     envName: "NEXT_PUBLIC_CHESS_TRICKSTER_MODEL_URL",
   },
+  {
+    bucket: "chess-santa",
+    localPath: path.join(ROOT, "public", "models", "santa-hershey.onnx"),
+    objectName: "santa-hershey.onnx",
+    envName: "NEXT_PUBLIC_CHESS_SANTA_MODEL_URL",
+  },
 ];
 
 const supabase = createClient(supabaseUrl, serviceRoleKey, {

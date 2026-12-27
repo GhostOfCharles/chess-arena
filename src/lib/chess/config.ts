@@ -1,5 +1,6 @@
 export type ChessBotId =
   | "hershey-800"
+  | "santa-hershey"
   | "scholar-1300"
   | "trickster-1700"
   | "prime-hershey"
@@ -7,7 +8,7 @@ export type ChessBotId =
 
 export type ChessBotAccent = "emerald" | "amber" | "purple" | "cyan";
 
-export type ChessBotEngineType = "standard" | "prime-hershey" | "martian-hershey";
+export type ChessBotEngineType = "standard" | "prime-hershey" | "martian-hershey" | "santa";
 
 export type TrapBookMode = "off" | "white" | "black" | "both";
 
@@ -81,6 +82,28 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     modelUrl:
       process.env.NEXT_PUBLIC_CHESS_MODEL_URL?.trim() || "/models/chess-bot.onnx",
     fallbackModelUrl: deriveSupabaseChessModelUrl("chess-assets", "chess-bot.onnx"),
+  },
+  {
+    id: "santa-hershey",
+    name: "Santa Hershey",
+    rating: 1200,
+    displayName: "Santa Hershey (1200)",
+    tagline: "Santa's Gift",
+    gamesTrained: "Maia 1200",
+    record: { wins: 0, draws: 0, losses: 0 },
+    description:
+      "Every 8 to 10 moves Santa drops a gift that blows up your most advanced piece.",
+    avatarUrl: "/avatars/santa-hershey.webp",
+    cutoutAvatarUrl: "/avatars/bg-removed/santa-hershey.png",
+    accent: "emerald",
+    temperature: 0.8,
+    safe: false,
+    trapBook: "off",
+    engineType: "santa",
+    modelUrl:
+      process.env.NEXT_PUBLIC_CHESS_SANTA_MODEL_URL?.trim() ||
+      "/models/santa-hershey.onnx",
+    fallbackModelUrl: deriveSupabaseChessModelUrl("chess-santa", "santa-hershey.onnx"),
   },
   {
     id: "scholar-1300",
