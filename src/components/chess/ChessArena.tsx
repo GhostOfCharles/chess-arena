@@ -29,7 +29,6 @@ import type { WorkerRequest, WorkerResponse } from "@/lib/chess/chessWorker";
 import {
   computeThinkWaitMs,
   HumanTimeManager,
-  type TimingSource,
 } from "@/lib/chess/timeManager";
 import {
   buildVirtualBoardAfterPreMoves,
@@ -327,7 +326,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
   const isBoardFlippedRef = useRef(false);
   const usernameRef = useRef<string | null>(null);
   const fastModeRef = useRef(false);
-  const timeManagerRef = useRef<HumanTimeManager>(new HumanTimeManager(600, 0));
+  const timeManagerRef = useRef<HumanTimeManager>(new HumanTimeManager());
 
   const turnStartedAtRef = useRef(0);
   const lastClockTickRef = useRef(0);
@@ -677,18 +676,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
             data.uci.length > 4 ? (data.uci[4] as PieceSymbol) : undefined;
           const candidateMove = probeBoard.move({ from, to, promotion });
 
-          const source: TimingSource = probeBoard.isCheckmate()
-            ? "mate"
-            : boardBeforeBot.moves().length <= 3
-              ? "forced"
-              : boardBeforeBot.moveNumber() <= 4
-                ? "book"
-                : "maia";
-
           const clampedVal = Math.max(-0.96, Math.min(0.96, data.value));
-          const scoreText = probeBoard.isCheckmate()
-            ? "M1"
-            : (3 * Math.atanh(clampedVal)).toFixed(2);
 
           const humanColor: Color = playerColorRef.current;
           const botColor: Color = humanColor === "w" ? "b" : "w";
@@ -705,18 +693,16 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
             boardBeforeBot,
             {
               move: candidateMove,
-              san: data.san,
-              scoreText,
-              source,
+              evalPawns: 3 * Math.atanh(clampedVal),
+              clearBest: data.clear,
               lastOpponentTo,
+              lastOpponentWasCapture:
+                lastOpponentTo !== null && lastEntry.san.includes("x"),
             },
-            oppThinkSec
+            oppThinkSec,
+            (humanColor === "w" ? whiteTimeRef.current : blackTimeRef.current) / 1000
           );
           remainingDelay = computeThinkWaitMs(plan, elapsedMs);
-        }
-
-        if (selectedBotIdRef.current === "prime-hershey") {
-          remainingDelay = Math.max(0, Math.round(remainingDelay * 0.7));
         }
 
         window.setTimeout(() => {
@@ -842,7 +828,6 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
               syncPreMoves([]);
               setSelectedSquare(null);
               setPendingPromotion((prev) => (prev?.isPremove ? null : prev));
-              soundRef.current?.play("illegal");
             }
           }
         }, remainingDelay);
@@ -1421,7 +1406,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
       w: formatClock(INITIAL_CLOCK_MS),
       b: formatClock(INITIAL_CLOCK_MS),
     };
-    timeManagerRef.current.reset(1);
+    timeManagerRef.current.reset();
     lowTimePlayedRef.current = { w: false, b: false };
     turnStartedAtRef.current = performance.now();
     lastClockTickRef.current = performance.now();
@@ -1446,7 +1431,6 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
     setTimeoutWinner(null);
     setResignedByPlayer(false);
     setManualFlip(false);
-    soundRef.current?.play("game-start");
   }, [syncGameSnapshot]);
 
   const handleResign = useCallback(() => {
@@ -1464,6 +1448,7 @@ export default function ChessArena({ portfolioUrl }: ChessArenaProps) {
 
   const handleRematch = useCallback(() => {
     handlePlayAgain();
+    soundRef.current?.play("game-start");
     if (playerColorRef.current === "b") {
       setClocksStarted(true);
       requestBotMove(INITIAL_FEN);

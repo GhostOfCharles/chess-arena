@@ -42,6 +42,8 @@ export class ChessSoundPlayer {
   private formatOrder: Array<"mp3" | "webm" | "ogg"> = ["mp3", "webm", "ogg"];
   private cache = new Map<ChessSoundCue, HTMLAudioElement>();
   private preloaded = false;
+  /** The only sound allowed to be audible at any moment. */
+  private current: HTMLAudioElement | null = null;
 
   constructor() {
     if (typeof window !== "undefined") {
@@ -90,6 +92,7 @@ export class ChessSoundPlayer {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) this.stop();
   }
 
   public isMuted(): boolean {
@@ -98,7 +101,13 @@ export class ChessSoundPlayer {
 
   public play(cue: ChessSoundCue): void {
     if (typeof window === "undefined" || this.muted) return;
+    this.stop();
     this.playWithFallback(cue, 0);
+  }
+
+  private stop(): void {
+    this.current?.pause();
+    this.current = null;
   }
 
   private playWithFallback(cue: ChessSoundCue, formatIndex: number): void {
@@ -106,17 +115,8 @@ export class ChessSoundPlayer {
 
     const src = this.getSourceUrl(cue, formatIndex);
     const cached = formatIndex === 0 ? this.cache.get(cue) : undefined;
-    const base = cached ?? new Audio(src);
-
-    // Clone when cached element is actively playing so rapid cues never clip
-    const player =
-      cached && !cached.paused && cached.currentTime > 0
-        ? (cached.cloneNode(true) as HTMLAudioElement)
-        : base;
-
-    if (player !== base || player.src !== src) {
-      player.src = src;
-    }
+    const player = cached ?? new Audio(src);
+    this.current = player;
 
     try {
       player.currentTime = 0;
@@ -127,14 +127,15 @@ export class ChessSoundPlayer {
     const playPromise = player.play();
     if (playPromise && typeof playPromise.catch === "function") {
       playPromise.catch((err: unknown) => {
+        // Only try the next format if this file can't be played. A sound cut off
+        // by a newer one (AbortError) or blocked by autoplay must not replay.
         if (
+          this.current === player &&
           err instanceof DOMException &&
-          err.name === "NotAllowedError"
+          err.name === "NotSupportedError"
         ) {
-          // Browser blocked audio before first user gesture; do not cascade formats
-          return;
+          this.playWithFallback(cue, formatIndex + 1);
         }
-        this.playWithFallback(cue, formatIndex + 1);
       });
     }
   }
@@ -154,16 +155,10 @@ export class ChessSoundPlayer {
       this.play("castle");
     } else if (move.promotion) {
       this.play("promote");
-    } else if (move.isCapture()) {
+    } else if (move.isCapture() || move.isEnPassant()) {
       this.play("capture");
     } else {
       this.play(isOpponentMove ? "move-opponent" : "move-self");
-    }
-
-    if (boardAfter.isGameOver()) {
-      window.setTimeout(() => {
-        this.play("game-end");
-      }, 140);
     }
   }
 }

@@ -8,6 +8,7 @@ import {
   getChessBotProfile,
 } from "./config";
 import {
+  isClearChoice,
   applyAggressionBonus,
   buildLegalMoveMask,
   encodeBoardToPlanes,
@@ -19,14 +20,12 @@ import {
   lookupTrapBookMove,
 } from "./guards";
 import {
+  type MartianHersheyAssets,
   type PrimeHersheyBook,
   type PrimeHersheySessions,
-  selectPrimeHersheyMove,
-} from "./primeHershey";
-import {
-  type MartianHersheyAssets,
   selectMartianHersheyMove,
-} from "./martianHershey";
+  selectPrimeHersheyMove,
+} from "./hersheyBots";
 
 export type WorkerRequest =
   | { type: "preload"; botId?: ChessBotId }
@@ -46,6 +45,8 @@ export type WorkerResponse =
       uci: string;
       san: string;
       value: number;
+      /** The engine strongly preferred this move over every alternative. */
+      clear?: boolean;
     }
   | { type: "error"; requestId?: number; message: string };
 
@@ -321,6 +322,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           uci: result.uci,
           san: result.san,
           value: result.value,
+          clear: result.clear,
         } satisfies WorkerResponse);
         return;
       }
@@ -342,6 +344,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           uci: result.uci,
           san: result.san,
           value: result.value,
+          clear: result.clear,
         } satisfies WorkerResponse);
         return;
       }
@@ -532,6 +535,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         profile.temperature
       );
 
+      const weights: number[] = [];
+      let chosenWeight = 0;
+      for (let i = 0; i < finalMask.length; i++) {
+        if (finalMask[i] !== 1) continue;
+        const weight = Math.exp(finalLogits[i]);
+        weights.push(weight);
+        if (i === chosenIdx) chosenWeight = weight;
+      }
+
       const chosenMove = idxToMove.get(chosenIdx);
       if (!chosenMove) {
         throw new Error(`Sampled invalid move index: ${chosenIdx}`);
@@ -544,6 +556,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         uci,
         san: chosenMove.san,
         value: Number(valueData[0] ?? 0),
+        clear: isClearChoice(weights, chosenWeight),
       } satisfies WorkerResponse);
     } catch (err) {
       self.postMessage({

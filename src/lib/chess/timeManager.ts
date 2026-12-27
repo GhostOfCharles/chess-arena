@@ -1,560 +1,422 @@
-import type { Chess, Move, Square } from "chess.js";
-
-export type TimingSource =
-  | "maia"
-  | "book"
-  | "guard"
-  | "mate"
-  | "forced"
-  | "bare_king";
+import { Chess, type Color, type Move, type PieceSymbol, type Square } from "chess.js";
 
 export interface EngineSuggestion {
   move: Move;
-  san: string;
-  scoreText: string;
-  guarded?: boolean;
-  source?: TimingSource;
-  clarityCp?: number | null;
+  /** Engine eval in pawns from the bot's point of view. */
+  evalPawns: number;
+  /** Square the opponent just moved to, and whether that move was a capture. */
   lastOpponentTo?: Square | null;
+  lastOpponentWasCapture?: boolean;
+  /** The engine found one move far better than the rest. */
+  clearBest?: boolean;
 }
 
 export interface TimingPlan {
   thinkSec: number;
-  speedScale: number;
   label: string;
-  complexity: number;
-  pressure: number;
+}
+
+type Piece = { square: Square; type: PieceSymbol; color: Color };
+
+const BASE_SEC = 600; // 10+0
+const VALUES: Record<PieceSymbol, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const uniform = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
+
+/** Right-skewed random duration around `median`, kept within [lo, hi]. */
+function sample(median: number, sigma: number, lo: number, hi: number): number {
+  const u1 = Math.max(1e-7, Math.random());
+  const gauss = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * Math.random());
+  return clamp(Math.exp(Math.log(Math.max(0.05, median)) + sigma * gauss), lo, hi);
+}
+
+const isCapture = (m: Move) => m.isCapture() || m.isEnPassant();
+
+function pieces(board: Chess): Piece[] {
+  return board.board().flat().filter((p): p is Piece => p !== null);
+}
+
+/** Position after `move`, leaving the original board untouched. */
+function after(board: Chess, move: Move): Chess {
+  const next = new Chess(board.fen());
+  next.move({ from: move.from, to: move.to, promotion: move.promotion });
+  return next;
+}
+
+/** How much checking a recapture needs: 0 = automatic, higher = slower. */
+function recaptureTension(board: Chess, move: Move, legal: Move[]): number {
+  const captures = legal.filter(isCapture);
+  const choices = captures.filter((m) => m.to === move.to).length;
+  const next = after(board, move);
+  const opponent: Color = board.turn() === "w" ? "b" : "w";
+  const mine = VALUES[move.piece];
+  let score = 0;
+
+  if (choices >= 3) score += 3;
+  else if (choices === 2) score += 1;
+  if (captures.length >= 2 && choices <= 1) score += 2;
+  if (captures.length >= 3) score += 1;
+  if (board.inCheck()) score += 1;
+  if (next.inCheck()) score += 2;
+
+  const attackers = next.attackers(move.to, opponent);
+  if (attackers.length > 0) {
+    const cheapest = Math.min(...attackers.map((s) => VALUES[next.get(s)!.type]));
+    score += cheapest < mine ? 2 : 1;
+  }
+
+  if (move.captured && VALUES[move.captured] > mine) score += 1;
+  if (legal.some((m) => m.san !== move.san && /[+#]/.test(m.san))) score += 1;
+  if (pieces(board).some((p) => p.type === "q")) score += 1;
+  if ("1278".includes(move.to[1])) score += 1;
+
+  return score;
+}
+
+/** Value of the piece won if this capture is obviously free, else 0. */
+function freePieceValue(board: Chess, move: Move): number {
+  if (!move.isCapture() || !move.captured) return 0;
+  const won = VALUES[move.captured];
+  if (won < 3) return 0;
+
+  const mine = VALUES[move.piece];
+  const opponent: Color = board.turn() === "w" ? "b" : "w";
+  const defended = after(board, move).isAttacked(move.to, opponent);
+
+  if (mine >= 5 && defended && won <= mine) return 0;
+  return won - mine >= 2 || !defended ? won : 0;
+}
+
+function isPassedPawn(pawn: Piece, all: Piece[]): boolean {
+  const file = pawn.square.charCodeAt(0);
+  const rank = Number(pawn.square[1]);
+  const dir = pawn.color === "w" ? 1 : -1;
+  return !all.some(
+    (p) =>
+      p.type === "p" &&
+      p.color !== pawn.color &&
+      Math.abs(p.square.charCodeAt(0) - file) <= 1 &&
+      (Number(p.square[1]) - rank) * dir > 0
+  );
+}
+
+function kingDistance(all: Piece[]): number {
+  const [a, b] = all.filter((p) => p.type === "k").map((p) => p.square);
+  return Math.max(
+    Math.abs(a.charCodeAt(0) - b.charCodeAt(0)),
+    Math.abs(Number(a[1]) - Number(b[1]))
+  );
+}
+
+/** Passed-pawn facts shared by the endgame calculations. */
+function passedInfo(all: Piece[]) {
+  const passed = all.filter((p) => p.type === "p" && isPassedPawn(p, all));
+  const advanced = (color: Color) =>
+    passed.some(
+      (p) => p.color === color && (color === "w" ? Number(p.square[1]) >= 5 : Number(p.square[1]) <= 4)
+    );
+  return { count: passed.length, race: advanced("w") && advanced("b") };
+}
+
+/** Situational multiplier on endgame think time (higher = more calculation). */
+function endgameFactor(all: Piece[]): number {
+  const has = (...types: PieceSymbol[]) => all.some((p) => types.includes(p.type));
+  const n = all.filter((p) => p.type !== "k").length;
+  let factor = n >= 11 ? 0.9 : n >= 7 ? 0.78 : n >= 4 ? 0.68 : 0.6;
+
+  if (has("r") && !has("q", "n", "b")) factor *= 1.3;
+  else if (has("r") && has("q")) factor *= 1.15;
+  else if (has("q") && !has("r")) factor *= 1.2;
+
+  if (has("p") && !has("n", "b", "r", "q")) factor = Math.max(factor, 0.85);
+
+  const { count, race } = passedInfo(all);
+  factor *= 1 + 0.12 * Math.min(2, count);
+  if (race) factor *= 1.3;
+  if (kingDistance(all) <= 3) factor *= 1.15;
+
+  return clamp(factor, 0.45, 1.3);
+}
+
+function isCriticalEndgame(all: Piece[], evalPawns: number): boolean {
+  const { count, race } = passedInfo(all);
+  return Math.abs(evalPawns) <= 0.8 || count >= 2 || race || kingDistance(all) <= 2;
+}
+
+/** Match the opponent's long thinks in critical spots, speed up in clear ones. */
+function opponentPace(oppThinkSec: number, critical: boolean): number {
+  if (oppThinkSec >= 60) return critical ? 1.05 : 0.78;
+  if (oppThinkSec >= 20) return critical ? 1 : 0.88;
+  return 1;
 }
 
 /**
- * Samples right-skewed human move timings calibrated for 10+0 Rapid games.
- * Direct TypeScript port of the standalone HumanTimeManager module.
+ * Decides how long the bot "thinks" in a 10+0 game, based on the position,
+ * both clocks and the opponent's pace.
  */
 export class HumanTimeManager {
-  public readonly baseSeconds: number;
-  public readonly incrementSeconds: number;
-  public remainingSec: number;
+  public remainingSec = BASE_SEC;
+  private gamePace = uniform(0.92, 1.12);
+  private flow = 1;
 
-  private gamePace: number;
-  private flowFactor: number;
-
-  constructor(baseSeconds = 600, incrementSeconds = 0) {
-    this.baseSeconds = Math.max(30, baseSeconds);
-    this.incrementSeconds = Math.max(0, incrementSeconds);
-    this.remainingSec = this.baseSeconds;
-    this.gamePace = this.uniform(0.92, 1.12);
-    this.flowFactor = 1.0;
+  public reset(): void {
+    this.remainingSec = BASE_SEC;
+    this.gamePace = uniform(0.92, 1.12);
+    this.flow = 1;
   }
 
-  private uniform(lo: number, hi: number): number {
-    return lo + Math.random() * (hi - lo);
+  public sync(observedSec: number): void {
+    this.remainingSec = clamp(observedSec, 0, BASE_SEC + 60);
   }
 
-  private gaussian(): number {
-    const u1 = Math.max(1e-7, Math.random());
-    const u2 = Math.random();
-    return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+  private updateFlow(think: number, refMed: number, pressure: number): void {
+    const ratio = think / Math.max(0.4, pressure) / Math.max(1, refMed);
+    const upper = this.remainingSec >= 120 ? 1.22 : 1;
+    this.flow = clamp(0.7 * this.flow + 0.3 * ratio, 0.84, upper);
   }
 
-  private lognormalClamped(
-    median: number,
-    sigma: number,
-    lo: number,
-    hi: number
-  ): number {
-    const mu = Math.log(Math.max(0.05, median));
-    const val = Math.exp(mu + sigma * this.gaussian());
-    return Math.max(lo, Math.min(hi, val));
-  }
-
-  public reset(fullmoveNumber = 1): void {
-    this.gamePace = this.uniform(0.92, 1.12);
-    this.flowFactor = 1.0;
-    if (fullmoveNumber <= 1) {
-      this.remainingSec = this.baseSeconds;
-    } else {
-      const estSpent = Math.max(0, fullmoveNumber - 1) * 10.0;
-      this.remainingSec = Math.max(120.0, this.baseSeconds - estSpent);
-    }
-  }
-
-  public sync(observedSec: number): number {
-    this.remainingSec = Math.max(
-      0.0,
-      Math.min(this.baseSeconds + 60.0, observedSec)
-    );
-    return this.remainingSec;
-  }
-
-  public deduct(elapsedSec: number): number {
-    this.remainingSec = Math.max(
-      0.0,
-      this.remainingSec - Math.max(0.0, elapsedSec) + this.incrementSeconds
-    );
-    return this.remainingSec;
-  }
-
-  private updateFlow(think: number, refMed: number): void {
-    const ratio = think / Math.max(1.0, refMed);
-    const updated = 0.7 * this.flowFactor + 0.3 * ratio;
-    const upper = this.remainingSec >= 120.0 ? 1.22 : 1.0;
-    this.flowFactor = Math.max(0.84, Math.min(upper, updated));
-  }
-
-  private static isRecapture(
-    board: Chess,
-    move: Move,
-    lastOpponentTo?: Square | null
-  ): boolean {
-    if (!move.isCapture()) return false;
-    if (lastOpponentTo) {
-      return move.to === lastOpponentTo;
-    }
-    const hist = board.history({ verbose: true });
-    if (hist.length === 0) return false;
-    return hist[hist.length - 1].to === move.to;
-  }
-
-  private static recaptureChoices(board: Chess, toSq: Square): number {
-    return board
-      .moves({ verbose: true })
-      .filter((m) => m.isCapture() && m.to === toSq).length;
-  }
-
-  private static parseSignedEval(
-    scoreText: string
-  ): { evalPawns: number | null; winMate: boolean; lossMate: boolean } {
-    const s = (scoreText || "").trim();
-    if (!s) return { evalPawns: null, winMate: false, lossMate: false };
-    if (s.startsWith("-M")) {
-      return { evalPawns: null, winMate: false, lossMate: true };
-    }
-    if (s.startsWith("M") || s.startsWith("+M")) {
-      return { evalPawns: null, winMate: true, lossMate: false };
-    }
-    const parsed = Number(s);
-    if (Number.isFinite(parsed)) {
-      return { evalPawns: parsed, winMate: false, lossMate: false };
-    }
-    return { evalPawns: null, winMate: false, lossMate: false };
-  }
-
-  private static nonPawnAndQueens(board: Chess): {
-    nonPawn: number;
-    queens: number;
-  } {
-    let nonPawn = 0;
-    let queens = 0;
-    for (const row of board.board()) {
-      for (const cell of row) {
-        if (!cell) continue;
-        if (cell.type !== "p" && cell.type !== "k") {
-          nonPawn += 1;
-          if (cell.type === "q") {
-            queens += 1;
-          }
-        }
-      }
-    }
-    return { nonPawn, queens };
-  }
-
-  private static isBareKing(board: Chess): boolean {
-    const side = board.turn();
-    for (const row of board.board()) {
-      for (const cell of row) {
-        if (cell && cell.color === side && cell.type !== "k") {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-
-  private static isTrueEndgame(board: Chess): boolean {
-    const { nonPawn, queens } = HumanTimeManager.nonPawnAndQueens(board);
-    if (queens === 0 && nonPawn <= 4) return true;
-    if (nonPawn <= 2) return true;
-    return board.moveNumber() >= 34 && nonPawn <= 5;
-  }
-
-  private static positionComplexity(
-    board: Chess,
-    source: TimingSource,
-    absEval: number | null
-  ): number {
-    const legalCount = board.moves().length;
-    const { nonPawn, queens } = HumanTimeManager.nonPawnAndQueens(board);
-    const fullmove = board.moveNumber();
-
-    let phase =
-      10 <= fullmove && fullmove <= 33 && (nonPawn >= 6 || queens > 0)
-        ? 1.0
-        : 0.65;
-    if (HumanTimeManager.isTrueEndgame(board)) {
-      phase = 0.45;
-    }
-
-    const mobility = Math.min(1.0, legalCount / 38.0);
-    const tension = absEval !== null && absEval <= 1.8 ? 0.2 : 0.0;
-    const inCheck = board.inCheck() ? 0.25 : 0.0;
-    const guarded = source === "guard" ? 0.3 : 0.0;
-    const raw = 0.4 * phase + 0.3 * mobility + tension + inCheck + guarded;
-    return Math.max(0.0, Math.min(1.0, raw));
-  }
-
-  private clockPressure(fullmoveNumber: number): number {
+  /** Below 1 means hurry up, above 1 means there is time to spare. */
+  private clockPressure(moveNumber: number, oppRemainingSec: number): number {
     const rem = this.remainingSec;
-    if (rem < 120.0) {
-      return 0.35 + 0.3 * Math.max(0.0, (rem - 45.0) / 75.0);
+    let pressure: number;
+
+    if (rem < 120) {
+      pressure = 0.35 + 0.3 * Math.max(0, (rem - 45) / 75);
+    } else if (rem < 240) {
+      pressure = 0.65 + 0.35 * ((rem - 120) / 120);
+    } else {
+      const expected = Math.max(60, BASE_SEC - (moveNumber - 1) * 10);
+      const surplus = Math.max(0, rem - expected);
+      pressure =
+        moveNumber >= 10
+          ? 1 + Math.min(0.28, surplus / 450)
+          : 1 + Math.min(0.15, surplus / 600);
     }
-    if (rem < 240.0) {
-      return 0.65 + 0.35 * ((rem - 120.0) / 120.0);
+
+    // Ease off the pace gap: speed up when far ahead or behind on the clock.
+    if (oppRemainingSec > 0) {
+      const diff = rem - oppRemainingSec;
+      if (diff >= 90 && rem >= 150) {
+        pressure *= Math.max(0.76, 1 - 0.22 * Math.min(1, diff / 300));
+      } else if (diff < 0) {
+        pressure *= Math.max(0.75, 1 - 0.22 * Math.min(1, -diff / 300));
+      }
     }
-    const expectedRem = Math.max(
-      60.0,
-      this.baseSeconds - Math.max(0, fullmoveNumber - 1) * 10.0
-    );
-    const surplus = Math.max(0.0, rem - expectedRem);
-    if (fullmoveNumber >= 10) {
-      return 1.0 + Math.min(0.28, surplus / 450.0);
-    }
-    return 1.0 + Math.min(0.15, surplus / 600.0);
+
+    return clamp(pressure, 0.25, 1.3);
   }
 
   public sampleDecision(
     board: Chess,
-    suggestion: EngineSuggestion,
-    oppThinkSec = 0.0
+    { move, evalPawns, lastOpponentTo, lastOpponentWasCapture, clearBest }: EngineSuggestion,
+    oppThinkSec = 0,
+    oppRemainingSec = BASE_SEC
   ): TimingPlan {
-    const move = suggestion.move;
-    const source: TimingSource = suggestion.source ?? "maia";
+    const plan = (thinkSec: number, label: string): TimingPlan => ({ thinkSec, label });
+
+    const rem = this.remainingSec;
+    const legal = board.moves({ verbose: true });
+    const all = pieces(board);
     const fullmove = board.moveNumber();
-    const legalCount = board.moves().length;
-    const pressure = this.clockPressure(fullmove);
+    const pressure = this.clockPressure(fullmove, oppRemainingSec);
+    const hurry = Math.min(1, pressure);
+    const captureCount = legal.filter(isCapture).length;
 
-    const { evalPawns: signedEval, winMate, lossMate } =
-      HumanTimeManager.parseSignedEval(suggestion.scoreText);
-    const absEval = signedEval !== null ? Math.abs(signedEval) : null;
-    const winningDecisive = winMate || (signedEval !== null && signedEval >= 4.0);
-    const losingHopeless = lossMate || (signedEval !== null && signedEval <= -7.5);
-    const oppLongThink = oppThinkSec >= 20.0;
-    const clarityCp = suggestion.clarityCp ?? null;
-
-    const complexity = HumanTimeManager.positionComplexity(
-      board,
-      source,
-      absEval
-    );
-    const { nonPawn } = HumanTimeManager.nonPawnAndQueens(board);
-
-    // Time scramble (< 45s remaining)
-    if (this.remainingSec < 45.0) {
-      let think = this.lognormalClamped(0.55, 0.4, 0.22, 1.35);
-      think = Math.min(think, Math.max(0.2, this.remainingSec * 0.12));
-      return {
-        thinkSec: think,
-        speedScale: 0.65,
-        label: "scramble",
-        complexity,
-        pressure,
-      };
+    // Time scramble: always fast.
+    if (rem < 45) {
+      const think = sample(0.5, 0.35, 0.2, 1.15);
+      return plan(Math.min(think, Math.max(0.18, rem * 0.08)), "scramble");
     }
 
-    // 0. Bare King
-    if (HumanTimeManager.isBareKing(board)) {
-      if (this.remainingSec >= 120.0) {
-        const think =
-          this.lognormalClamped(1.25, 0.28, 0.8, 1.95) * Math.min(1.05, pressure);
-        return {
-          thinkSec: think,
-          speedScale: 0.8,
-          label: "bare_king",
-          complexity,
-          pressure,
-        };
-      }
-      const think =
-        this.lognormalClamped(0.85, 0.28, 0.55, 1.35) * Math.min(1.0, pressure);
-      return {
-        thinkSec: think,
-        speedScale: 0.72,
-        label: "bare_king",
-        complexity,
-        pressure,
-      };
+    // Opponent nearly out of time: stay brisk.
+    if (oppRemainingSec < 12) return plan(sample(0.72, 0.32, 0.32, 1.45), "opponent_low");
+
+    // Rare freeze in a sharp position on a low clock.
+    if (rem < 120 && (board.inCheck() || captureCount >= 2) && Math.random() < 0.04) {
+      return plan(Math.min(sample(4.5, 0.35, 2.2, 8.5), rem * 0.14), "panic_freeze");
     }
 
-    // 1. Forced single move, near-forced (<=3 moves), or Mate
-    if (legalCount <= 3 || source === "mate") {
-      if (legalCount === 1 || source === "mate") {
-        const think =
-          this.lognormalClamped(0.98, 0.26, 0.68, 1.45) * Math.min(1.0, pressure);
-        return {
-          thinkSec: think,
-          speedScale: 0.78,
-          label: "forced",
-          complexity,
-          pressure,
-        };
-      }
-      const think =
-        this.lognormalClamped(1.28, 0.3, 0.85, 2.0) * Math.min(1.0, pressure);
-      return {
-        thinkSec: think,
-        speedScale: 0.8,
-        label: "forced",
-        complexity,
-        pressure,
-      };
+    // Bare king.
+    if (!all.some((p) => p.color === board.turn() && p.type !== "k")) {
+      return rem >= 120
+        ? plan(sample(0.95, 0.28, 0.55, 1.55) * Math.min(1.02, pressure), "bare_king")
+        : plan(sample(0.72, 0.28, 0.42, 1.15) * hurry, "bare_king");
     }
 
-    // 2. Obvious recapture on opponent's last destination square
-    if (HumanTimeManager.isRecapture(board, move, suggestion.lastOpponentTo)) {
-      const choices = HumanTimeManager.recaptureChoices(board, move.to);
-      let med: number;
-      let lo: number;
-      let hi: number;
-      let sp: number;
-      if (choices >= 2) {
-        med = 2.65 * (oppLongThink ? 0.84 : 1.0);
-        lo = 1.45;
-        hi = 7.2;
-        sp = 0.92;
-      } else {
-        med = 1.75 * (oppLongThink ? 0.84 : 1.0);
-        lo = 1.05;
-        hi = 4.2;
-        sp = 0.85;
-      }
-      const think =
-        this.lognormalClamped(med, 0.36, lo, hi) * Math.min(1.05, pressure);
-      return {
-        thinkSec: think,
-        speedScale: sp,
-        label: "recapture",
-        complexity,
-        pressure,
-      };
+    // Simple mating net: queen/rook against a bare king.
+    const opponentBare = !all.some((p) => p.color !== board.turn() && p.type !== "k");
+    const ours = all.filter((p) => p.color === board.turn() && p.type !== "k");
+    if (opponentBare && ours.length <= 3 && ours.some((p) => p.type === "q" || p.type === "r")) {
+      return plan(sample(1.05, 0.28, 0.55, 1.85) * hurry, "simple_mate");
     }
 
-    // 3. Opening book / early opening moves
-    if (source === "book") {
-      let med: number;
-      let lo: number;
-      let hi: number;
-      if (fullmove <= 1) {
-        med = 1.85;
-        lo = 1.15;
-        hi = 3.8;
-      } else if (fullmove <= 3) {
-        med = 1.55;
-        lo = 1.0;
-        hi = 3.3;
-      } else {
-        med = 1.9 + 0.42 * Math.min(fullmove - 3, 8);
-        lo = 1.15;
-        hi = 7.8;
+    // Forced or nearly forced, then mate in one.
+    if (legal.length === 1) return plan(sample(0.92, 0.26, 0.6, 1.4) * hurry, "forced");
+    if (move.san.endsWith("#")) return plan(sample(1.05, 0.36, 0.55, 1.8) * hurry, "mate");
+    if (legal.length <= 3) return plan(sample(1.22, 0.28, 0.8, 1.9) * hurry, "forced");
+
+    // Recaptures: the more there is to check, the longer it takes.
+    if (lastOpponentWasCapture && isCapture(move) && move.to === lastOpponentTo) {
+      const tension = recaptureTension(board, move, legal);
+
+      if (tension === 0 && Math.random() < 0.4) {
+        return plan(sample(0.45, 0.22, 0.18, 0.85), "recapture_instant");
       }
-      if (oppLongThink && fullmove >= 2 && fullmove <= 8) {
-        med *= 0.82;
-      }
-      const think =
-        this.lognormalClamped(med, 0.4, lo, hi) * Math.min(1.08, pressure);
-      return {
-        thinkSec: think,
-        speedScale: fullmove <= 1 ? 0.88 : 0.86,
-        label: "book",
-        complexity,
-        pressure,
-      };
+
+      const [med, sigma, lo, hi] =
+        tension === 0 ? [0.95, 0.28, 0.5, 1.7]
+        : tension <= 2 ? [1.65, 0.32, 0.85, 3.1]
+        : tension <= 4 ? [3.2, 0.38, 1.55, 7.2]
+        : [5.8, 0.42, 2.8, 13];
+
+      let think =
+        sample(med * opponentPace(oppThinkSec, tension >= 3), sigma, lo, hi) *
+        Math.min(1.06, pressure);
+      // Occasional second-guessing on an easy recapture.
+      if (tension <= 2 && Math.random() < 0.06) think *= uniform(2, 3.6);
+      return plan(think, "recapture");
     }
 
-    // 4. Pure King + Pawn endgames
+    // Obvious hanging piece.
+    const free = freePieceValue(board, move);
+    if (free >= 3) {
+      return plan(sample(free >= 5 ? 0.85 : 1.05, 0.25, 0.55, 1.65) * hurry, "free_piece");
+    }
+
+    // Opening.
+    if (fullmove <= 8) {
+      const med = (2.85 + 0.25 * Math.min(fullmove, 6)) * opponentPace(oppThinkSec, true);
+      return plan(sample(med, 0.38, 1.45, 7.5) * pressure, "opening");
+    }
+
+    const winning = evalPawns >= 4;
+    // The arena's eval tops out near ±5.8, so "lost" has to start below that.
+    const losing = evalPawns <= -5;
+    const nonPawn = all.filter((p) => p.type !== "p" && p.type !== "k").length;
+    const queens = all.filter((p) => p.type === "q").length;
+    const trueEndgame = queens === 0 && (nonPawn <= 4 || (fullmove >= 34 && nonPawn <= 5));
+
+    // King and pawn endings.
     if (nonPawn === 0) {
-      if (
-        winningDecisive ||
-        losingHopeless ||
-        (clarityCp !== null && clarityCp >= 120)
-      ) {
-        const think =
-          this.lognormalClamped(1.35, 0.32, 0.85, 2.25) *
-          Math.min(1.04, pressure);
-        return {
-          thinkSec: think,
-          speedScale: 0.84,
-          label: "pawn_eg",
-          complexity,
-          pressure,
-        };
+      const f = endgameFactor(all);
+      if (winning || losing || clearBest) {
+        const think = sample(Math.max(0.85, 1.6 * f), 0.32, 0.65, Math.max(2.4, 3.4 * f));
+        return plan(think * Math.min(1.04, pressure), "pawn_eg_clear");
       }
-      const think =
-        this.lognormalClamped(2.45, 0.36, 1.45, 4.2) * Math.min(1.08, pressure);
-      return {
-        thinkSec: think,
-        speedScale: 0.92,
-        label: "pawn_eg",
-        complexity,
-        pressure,
-      };
-    }
-
-    // 5. Middlegame vs Queen-aware Endgame
-    const isEndgame = HumanTimeManager.isTrueEndgame(board);
-    const flowMult = this.gamePace * this.flowFactor;
-
-    if (isEndgame) {
-      if (winningDecisive) {
-        const think =
-          this.lognormalClamped(1.85, 0.36, 0.95, 3.6) * Math.min(1.0, pressure);
-        return {
-          thinkSec: think,
-          speedScale: 0.84,
-          label: "endgame_win",
-          complexity,
-          pressure,
-        };
+      if (rem >= 150 && isCriticalEndgame(all, evalPawns) && Math.random() < 0.35) {
+        const phase = 0.45;
+        const complexity = this.complexity(board, legal, phase, evalPawns);
+        const med = (8 + 2.5 * complexity) * Math.max(0.85, f);
+        const think = sample(med, 0.32, 4, 18) * Math.min(1.06, pressure);
+        this.updateFlow(think, 2.65 * f, pressure);
+        return plan(think, "pawn_eg_deep");
       }
-      if (losingHopeless) {
-        const think =
-          this.lognormalClamped(1.65, 0.36, 0.9, 3.1) * Math.min(1.0, pressure);
-        return {
-          thinkSec: think,
-          speedScale: 0.84,
-          label: "losing",
-          complexity,
-          pressure,
-        };
-      }
-      if (clarityCp !== null && clarityCp >= 180) {
-        const think =
-          this.lognormalClamped(1.55, 0.34, 0.9, 2.7) * Math.min(1.0, pressure);
-        return {
-          thinkSec: think,
-          speedScale: 0.8,
-          label: "clear",
-          complexity,
-          pressure,
-        };
-      }
-
-      const refMed = 3.2 + 1.85 * complexity;
-      const med = refMed * Math.max(0.9, Math.min(1.12, flowMult));
-      const deepProb =
-        board.inCheck() || source === "guard" ? 0.22 : 0.13;
-
-      if (
-        this.remainingSec >= 150.0 &&
-        nonPawn >= 2 &&
-        legalCount >= 6 &&
-        Math.random() < deepProb
-      ) {
-        const deepEgMed = 14.5 + 3.0 * complexity;
-        const think =
-          this.lognormalClamped(deepEgMed, 0.3, 10.0, 22.0) *
-          Math.min(1.1, pressure);
-        this.updateFlow(think, refMed);
-        return {
-          thinkSec: think,
-          speedScale: 1.12,
-          label: "deep",
-          complexity,
-          pressure,
-        };
-      }
-
-      const think = this.lognormalClamped(med, 0.42, 1.35, 10.0) * pressure;
-      this.updateFlow(think, refMed);
-      return {
-        thinkSec: think,
-        speedScale: 0.92,
-        label: "endgame",
-        complexity,
-        pressure,
-      };
-    }
-
-    // Middlegame
-    const refMed = 4.35 + 2.75 * complexity;
-    let baseMed = refMed * flowMult;
-
-    if (winningDecisive) {
-      baseMed *= 0.55;
-      const think =
-        this.lognormalClamped(baseMed, 0.4, 1.1, 5.2) * Math.min(1.0, pressure);
-      return {
-        thinkSec: think,
-        speedScale: 0.85,
-        label: "winning",
-        complexity,
-        pressure,
-      };
-    }
-
-    if (losingHopeless) {
-      const think =
-        this.lognormalClamped(2.4, 0.38, 1.05, 4.8) * Math.min(1.0, pressure);
-      return {
-        thinkSec: think,
-        speedScale: 0.85,
-        label: "losing",
-        complexity,
-        pressure,
-      };
-    }
-
-    if (clarityCp !== null && clarityCp >= 180) {
-      const think =
-        this.lognormalClamped(1.65, 0.35, 1.0, 2.9) * Math.min(1.0, pressure);
-      return {
-        thinkSec: think,
-        speedScale: 0.82,
-        label: "clear",
-        complexity,
-        pressure,
-      };
-    }
-
-    const deepProb =
-      source === "guard" || board.inCheck()
-        ? 0.4
-        : 0.15 + 0.1 * complexity;
-
-    let think: number;
-    let label: string;
-    let speed: number;
-
-    if (this.remainingSec >= 150.0 && Math.random() < deepProb) {
-      const deepMed = 16.5 + 4.5 * complexity;
-      think =
-        this.lognormalClamped(deepMed, 0.3, 12.0, 32.0) *
-        Math.min(1.08, pressure);
-      label = "deep";
-      speed = 1.22;
-    } else {
-      think = Math.min(
-        15.5,
-        this.lognormalClamped(baseMed * pressure, 0.44, 1.85, 15.5)
+      const think = sample(
+        Math.max(1.15, 2.65 * f),
+        0.36,
+        Math.max(0.85, 1.15 * f),
+        Math.max(3.2, 5.4 * f)
       );
-      label = "normal";
-      speed = pressure >= 0.8 ? 1.0 : 0.85;
+      return plan(think * Math.min(1.06, pressure), "pawn_eg");
     }
 
-    const capLimit = this.remainingSec >= 180.0 ? 34.0 : 22.0;
-    let maxBudget = Math.min(capLimit, Math.max(0.5, this.remainingSec * 0.15));
-    if (this.remainingSec < 120.0) {
-      maxBudget = Math.min(maxBudget, 5.5);
-    }
-    think = Math.min(think, maxBudget);
-    this.updateFlow(think, refMed);
+    const phase = trueEndgame
+      ? 0.45
+      : fullmove >= 10 && fullmove <= 33 && (nonPawn >= 6 || queens > 0)
+        ? 1
+        : 0.65;
+    const complexity = this.complexity(board, legal, phase, evalPawns);
+    const flowMult = this.gamePace * this.flow;
 
-    return {
-      thinkSec: think,
-      speedScale: speed,
-      label,
-      complexity,
-      pressure,
-    };
+    // Queenless endgames.
+    if (trueEndgame) {
+      const f = endgameFactor(all);
+      if (winning) {
+        const think = sample(Math.max(0.9, 2.1 * f), 0.32, 0.65, Math.max(2.2, 4 * f));
+        return plan(think * hurry, "endgame_win");
+      }
+      if (losing) {
+        const think = sample(Math.max(0.85, 1.9 * f), 0.32, 0.65, Math.max(2.1, 3.6 * f));
+        return plan(think * hurry, "losing");
+      }
+
+      if (clearBest) {
+        const think = sample(Math.max(0.85, 1.8 * f), 0.32, 0.65, Math.max(2, 3.3 * f));
+        return plan(think * hurry, "clear");
+      }
+
+      const rooksOnly = all.every((p) => "kpr".includes(p.type)) && nonPawn >= 1 && nonPawn <= 2;
+      const pawns = all.filter((p) => p.type === "p").length;
+      const critical = isCriticalEndgame(all, evalPawns);
+
+      const refMed = rooksOnly
+        ? (1.65 + 0.8 * complexity) * f
+        : (3.4 + 1.85 * complexity) * f;
+      let med = refMed * (rooksOnly ? clamp(flowMult, 0.88, 1.06) : clamp(flowMult, 0.9, 1.1));
+      const lo = rooksOnly ? Math.max(0.55, 0.7 * f + 0.22) : Math.max(0.65, 1.35 * f);
+      const hi = rooksOnly ? Math.max(2.4, 7.2 * f) : Math.max(3, 11 * f);
+
+      let deepProb = rooksOnly
+        ? pawns >= 4 && oppRemainingSec >= 60 ? 0.1 : 0
+        : (board.inCheck() ? 0.2 : 0.12) * Math.max(0.7, f / 0.8);
+      if (critical && (!rooksOnly || pawns >= 4)) deepProb = Math.min(0.6, deepProb * 1.6);
+      med *= opponentPace(oppThinkSec, critical);
+
+      if (rem >= 150 && Math.random() < deepProb) {
+        const think =
+          sample(
+            Math.max(4.5, (13 + 2.8 * complexity) * f),
+            0.3,
+            Math.max(3.5, 9 * f),
+            Math.max(8, 20 * f)
+          ) * Math.min(1.08, pressure);
+        this.updateFlow(think, refMed, pressure);
+        return plan(think, "endgame_deep");
+      }
+
+      const think = sample(med, 0.38, lo, hi) * pressure;
+      this.updateFlow(think, refMed, pressure);
+      return plan(think, "endgame");
+    }
+
+    // Middlegame, including queen endings.
+    const refMed = 4.95 + 2.95 * complexity;
+    const baseMed = refMed * flowMult * opponentPace(oppThinkSec, complexity >= 0.65);
+
+    if (winning) return plan(sample(baseMed * 0.55, 0.4, 1.1, 5.2) * hurry, "winning");
+    if (losing) return plan(sample(2.4, 0.38, 1.05, 4.8) * hurry, "losing");
+
+    if (clearBest) return plan(sample(1.65, 0.35, 1, 2.9) * hurry, "clear");
+
+    const deepProb = board.inCheck() ? 0.42 : 0.19 + 0.12 * complexity;
+    const deep = rem >= 150 && Math.random() < deepProb;
+    let think = deep
+      ? sample(17 + 4.5 * complexity, 0.3, 12, 32) * Math.min(1.08, pressure)
+      : sample(baseMed * pressure, 0.42, 2.1, 16.5);
+
+    // Never spend too large a share of the clock on one move.
+    let budget = Math.min(rem >= 180 ? 34 : 22, rem * 0.15);
+    if (rem < 120) budget = Math.min(budget, 5.5);
+    think = Math.min(think, budget);
+    this.updateFlow(think, refMed, pressure);
+
+    return plan(think, deep ? "deep" : "normal");
+  }
+
+  /** 0..1 score of how much there is to calculate. */
+  private complexity(board: Chess, legal: Move[], phase: number, evalPawns: number): number {
+    const captures = legal.filter(isCapture).length;
+    const checks = legal.filter((m) => /[+#]/.test(m.san)).length;
+    return clamp(
+      0.35 * phase +
+        0.25 * Math.min(1, legal.length / 38) +
+        Math.min(0.35, captures * 0.05 + checks * 0.08) +
+        (Math.abs(evalPawns) <= 1.8 ? 0.2 : 0) +
+        (board.inCheck() ? 0.25 : 0),
+      0,
+      1
+    );
   }
 }
 

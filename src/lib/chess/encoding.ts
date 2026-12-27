@@ -253,3 +253,14 @@ export function sampleMove(
     topIndices: sortedByLogit.slice(0, 5),
   };
 }
+
+/** Lead in share the chosen move needs over every other move to count as obvious. */
+const CLEAR_CHOICE_MARGIN = 0.6;
+
+/** True when the chosen move's weight (policy or visits) dwarfs all the others. */
+export function isClearChoice(weights: number[], chosen: number): boolean {
+  const total = weights.reduce((a, b) => a + b, 0);
+  const others = [...weights];
+  others.splice(others.indexOf(chosen), 1);
+  return total > 0 && (chosen - Math.max(0, ...others)) / total >= CLEAR_CHOICE_MARGIN;
+}

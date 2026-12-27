@@ -106,7 +106,7 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
   {
     id: "trickster-1700",
     name: "Trickster Hershey",
-    rating: 1550,
+    rating: 1500,
     displayName: "Trickster Hershey (1550)",
     tagline: "Upper Intermediate",
     gamesTrained: "200K games",
@@ -133,7 +133,7 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     gamesTrained: "Fine-tuned 50K games + centaur",
     record: { wins: 0, draws: 0, losses: 0 },
     description:
-      "Probably the best version of Hershey right now, fine-tuned from previous models and likes to play the Nimzo-Larsen and Owen's Defence, good luck.",
+      "Strongest normal hershey, fine-tuned from previous models and likes to play the Nimzo-Larsen and Owen's Defence, good luck.",
     avatarUrl: "/avatars/prime-hershey.webp",
     cutoutAvatarUrl: "/avatars/bg-removed/prime-hershey.png",
     accent: "cyan",
