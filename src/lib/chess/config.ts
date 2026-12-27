@@ -92,7 +92,7 @@ export const CHESS_BOT_PROFILES: readonly ChessBotProfile[] = [
     gamesTrained: "Maia 1200",
     record: { wins: 0, draws: 0, losses: 0 },
     description:
-      "HOHOHO, MERRY CHRISTMAS!.",
+      "HO! HO! HO! GIFTS FOR EVERYONE, MERRY CHRISTMAS!",
     avatarUrl: "/avatars/santa-hershey.webp",
     cutoutAvatarUrl: "/avatars/bg-removed/santa-hershey.png",
     accent: "emerald",
